@@ -605,10 +605,17 @@ class MasterObatCatalog {
   static List<MasterObatItem> search(String query) {
     if (query.trim().isEmpty) return all;
     final q = query.trim().toLowerCase();
+    final qCompact = q.replaceAll(RegExp(r'\s+'), '');
     return all.where((o) {
-      return o.nama.toLowerCase().contains(q) ||
+      final namaLower = o.nama.toLowerCase();
+      final namaCompact = namaLower.replaceAll(RegExp(r'\s+'), '');
+      final dosisLower = o.dosis.toLowerCase();
+      final dosisCompact = dosisLower.replaceAll(RegExp(r'\s+'), '');
+      return namaLower.contains(q) ||
+          namaCompact.contains(qCompact) ||
           o.kategori.toLowerCase().contains(q) ||
-          o.dosis.toLowerCase().contains(q);
+          dosisLower.contains(q) ||
+          dosisCompact.contains(qCompact);
     }).toList();
   }
 
@@ -616,11 +623,21 @@ class MasterObatCatalog {
   static MasterObatItem? findByName(String name) {
     if (name.trim().isEmpty) return null;
     final clean = name.trim().toLowerCase();
+    final cleanCompact = clean.replaceAll(RegExp(r'\s+'), '');
     for (final o in all) {
-      if (o.nama.toLowerCase() == clean) return o;
+      final namaLower = o.nama.toLowerCase();
+      if (namaLower == clean ||
+          namaLower.replaceAll(RegExp(r'\s+'), '') == cleanCompact) {
+        return o;
+      }
     }
     for (final o in all) {
-      if (o.nama.toLowerCase().contains(clean) || clean.contains(o.nama.toLowerCase())) {
+      final namaLower = o.nama.toLowerCase();
+      final namaCompact = namaLower.replaceAll(RegExp(r'\s+'), '');
+      if (namaLower.contains(clean) ||
+          clean.contains(namaLower) ||
+          namaCompact.contains(cleanCompact) ||
+          cleanCompact.contains(namaCompact)) {
         return o;
       }
     }

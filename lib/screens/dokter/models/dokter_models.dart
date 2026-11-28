@@ -149,6 +149,10 @@ class DokterConsultation {
   final String patientId;
   final String? avatarUrl;
   final DokterPatient? patient;
+  final String? scheduledDate;
+  final String? scheduledStartTime;
+  final String? scheduledEndTime;
+  final List<String>? allConsultationIds;
 
   const DokterConsultation({
     required this.id,
@@ -162,6 +166,10 @@ class DokterConsultation {
     required this.patientId,
     this.avatarUrl,
     this.patient,
+    this.scheduledDate,
+    this.scheduledStartTime,
+    this.scheduledEndTime,
+    this.allConsultationIds,
   });
 
   DokterConsultation copyWith({
@@ -176,6 +184,10 @@ class DokterConsultation {
     String? patientId,
     String? avatarUrl,
     DokterPatient? patient,
+    String? scheduledDate,
+    String? scheduledStartTime,
+    String? scheduledEndTime,
+    List<String>? allConsultationIds,
   }) {
     return DokterConsultation(
       id: id ?? this.id,
@@ -189,6 +201,10 @@ class DokterConsultation {
       patientId: patientId ?? this.patientId,
       avatarUrl: avatarUrl ?? this.avatarUrl,
       patient: patient ?? this.patient,
+      scheduledDate: scheduledDate ?? this.scheduledDate,
+      scheduledStartTime: scheduledStartTime ?? this.scheduledStartTime,
+      scheduledEndTime: scheduledEndTime ?? this.scheduledEndTime,
+      allConsultationIds: allConsultationIds ?? this.allConsultationIds,
     );
   }
 }

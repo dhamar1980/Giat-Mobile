@@ -51,15 +51,20 @@ const _demoUsers = [
   {'email': 'budi', 'password': '123456', 'role': 'dokter', 'name': 'dr. Budi Santoso, Sp.PD-KGH', 'specialty': 'Spesialis Penyakit Dalam / Konsultan Ginjal Hipertensi (Sp.PD-KGH)', 'institution': 'RS Medika Utama'},
 
   // 3. Apoteker
-  {'email': 'apotek.dago@kimiafarma.co.id', 'password': 'password123', 'role': 'apotek', 'name': 'Apotek Kimia Farma Dago'},
+  {'email': 'apotek.kimiafarma.jember@gmail.com', 'password': 'password123', 'role': 'apotek', 'name': 'Apotek Kimia Farma Jember'},
+  {'email': 'apotek.k24.jember@gmail.com', 'password': 'password123', 'role': 'apotek', 'name': 'Apotek K-24 Sumbersari Jember'},
+  {'email': 'apotek.sentosa@gmail.com', 'password': 'password123', 'role': 'apotek', 'name': 'Apotek Sehat Ginjal Sentosa Jember'},
+  {'email': 'apotek.dago@kimiafarma.co.id', 'password': 'password123', 'role': 'apotek', 'name': 'Apotek Kimia Farma Jember'},
+  {'email': 'apotek', 'password': 'apotek', 'role': 'apotek', 'name': 'Apotek Kimia Farma Jember'},
+  {'email': 'apotek', 'password': 'password123', 'role': 'apotek', 'name': 'Apotek Kimia Farma Jember'},
   {'email': 'apoteker', 'password': 'apoteker', 'role': 'apoteker', 'name': 'Apt. Aminah, S.Farm'},
   {'email': 'apoteker@giat.id', 'password': 'apoteker', 'role': 'apoteker', 'name': 'Apt. Aminah, S.Farm'},
   {'email': 'apoteker@giat.id', 'password': '123456', 'role': 'apoteker', 'name': 'Apt. Aminah, S.Farm'},
   {'email': 'aminah', 'password': 'apoteker', 'role': 'apoteker', 'name': 'Apt. Aminah, S.Farm'},
   {'email': 'aminah', 'password': 'password123', 'role': 'apoteker', 'name': 'Apt. Aminah, S.Farm'},
-  {'email': 'kf.dago@gmail.com', 'password': 'password123', 'role': 'apotek', 'name': 'Apotek Kimia Farma Dago'},
-  {'email': 'k24.buahbatu@gmail.com', 'password': 'password123', 'role': 'apotek', 'name': 'Apotek K-24 Buah Batu'},
-  {'email': 'mandiri.medika@gmail.com', 'password': 'password123', 'role': 'apotek', 'name': 'Apotek Mandiri Medika Pasteur'},
+  {'email': 'kf.dago@gmail.com', 'password': 'password123', 'role': 'apotek', 'name': 'Apotek Kimia Farma Jember'},
+  {'email': 'k24.buahbatu@gmail.com', 'password': 'password123', 'role': 'apotek', 'name': 'Apotek K-24 Sumbersari Jember'},
+  {'email': 'mandiri.medika@gmail.com', 'password': 'password123', 'role': 'apotek', 'name': 'Apotek Sehat Ginjal Sentosa Jember'},
 
   // 4. Admin
   {'email': 'admin@gmail.com', 'password': 'password123', 'role': 'admin', 'name': 'Admin GIAT'},
@@ -194,8 +199,10 @@ class _LoginScreenState extends State<LoginScreen>
     } else if (targetEmail == 'apoteker' ||
         targetEmail == 'apotek' ||
         targetEmail == 'aminah') {
-      targetEmail = 'apotek.dago@kimiafarma.co.id';
-      if (targetPass == 'apoteker') targetPass = 'password123';
+      targetEmail = 'apotek.kimiafarma.jember@gmail.com';
+      if (targetPass == 'apoteker' || targetPass == 'apotek') {
+        targetPass = 'password123';
+      }
     } else if (targetEmail == 'admin') {
       targetEmail = 'admin@gmail.com';
       if (targetPass == 'admin') targetPass = 'password123';

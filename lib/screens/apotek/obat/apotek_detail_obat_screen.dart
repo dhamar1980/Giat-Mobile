@@ -306,7 +306,12 @@ class _ApotekDetailObatScreenState extends State<ApotekDetailObatScreen> {
 
                       // Action Pill (Bell & Profile)
                       ApotekTopActionPill(
-                        onProfileTap: widget.onOpenProfile,
+                        onProfileTap: widget.onOpenProfile != null
+                            ? () {
+                                Navigator.of(context).pop();
+                                widget.onOpenProfile!();
+                              }
+                            : null,
                       ),
                     ],
                   ),
@@ -517,9 +522,19 @@ class _ApotekDetailObatScreenState extends State<ApotekDetailObatScreen> {
                             icon: const Icon(Icons.keyboard_arrow_down_rounded, color: Color(0xFF64748B)),
                             decoration: _buildInputDecoration(hint: 'Pilih Satuan'),
                             style: GoogleFonts.inter(fontSize: 14, color: const Color(0xFF0F172A)),
-                            items: ['Tablet', 'Strip', 'Box', 'Botol', 'Kapsul', 'Kaplet']
-                                .map((u) => DropdownMenuItem(value: u, child: Text(u)))
-                                .toList(),
+                            items: {
+                              'Tablet',
+                              'Strip',
+                              'Box',
+                              'Botol',
+                              'Kapsul',
+                              'Kaplet',
+                              'Vial',
+                              'Ampul',
+                              'Tube',
+                              'Sachet',
+                              _selectedUnit,
+                            }.map((u) => DropdownMenuItem(value: u, child: Text(u))).toList(),
                             onChanged: (val) {
                               if (val != null) setState(() => _selectedUnit = val);
                             },

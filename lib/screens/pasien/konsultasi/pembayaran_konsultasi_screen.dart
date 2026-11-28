@@ -8,6 +8,7 @@ import 'menunggu_pembayaran_qris_screen.dart';
 import 'menunggu_pembayaran_va_screen.dart';
 import '../../../constants/api_constants.dart';
 import '../../../services/konsultasi_api_service.dart';
+import '../../../services/supabase_admin_service.dart';
 import '../../../widgets/app_top_action_pill.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -950,6 +951,16 @@ class _PembayaranKonsultasiScreenState extends State<PembayaranKonsultasiScreen>
       _activeNoInvoice = noInvoice;
       _activeSnapToken = snapToken;
       _activeRedirectUrl = redirectUrl;
+
+      if (createdKonsultasiId != null && createdKonsultasiId.isNotEmpty) {
+        await SupabaseAdminService.instance.syncBookedConsultationSchedule(
+          consultationId: createdKonsultasiId,
+          selectedIsoDate: widget.doctor['selected_iso_date']?.toString(),
+          selectedDateText: widget.selectedDate,
+          selectedTimeText: widget.selectedTime,
+          markPaid: false,
+        );
+      }
     } catch (e) {
       debugPrint('Booking/Midtrans konsultasi notice: $e');
     } finally {
@@ -1028,6 +1039,14 @@ class _PembayaranKonsultasiScreenState extends State<PembayaranKonsultasiScreen>
 
       // 5. Jika status_pembayaran == 'lunas', tampilkan notifikasi sukses & arahkan ke halaman Chat / Video Call Dokter
       if (isLunas) {
+        await SupabaseAdminService.instance.syncBookedConsultationSchedule(
+          consultationId: createdKonsultasiId,
+          selectedIsoDate: widget.doctor['selected_iso_date']?.toString(),
+          selectedDateText: widget.selectedDate,
+          selectedTimeText: widget.selectedTime,
+          markPaid: true,
+        );
+        if (!context.mounted) return;
         final docSpecialty =
             widget.doctor['specialty']?.toString() ?? 'Spesialis Ginjal';
         final docAvatar = widget.doctor['avatarUrl']?.toString() ??
@@ -1055,6 +1074,8 @@ class _PembayaranKonsultasiScreenState extends State<PembayaranKonsultasiScreen>
               doctorName: docName,
               specialty: docSpecialty,
               avatarUrl: docAvatar,
+              scheduledDate: widget.doctor['selected_iso_date']?.toString() ?? widget.selectedDate,
+              scheduledTime: widget.selectedTime,
             ),
           ),
         );

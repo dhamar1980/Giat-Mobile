@@ -87,12 +87,22 @@ class _DokterKonsultasiScreenState extends State<DokterKonsultasiScreen> {
         }
       }
 
-      // Status
+      // Evaluasi jadwal konsultasi berdasarkan hari (tanggal_konsultasi) & jam (jam_mulai, jam_selesai)
       final statusStr = (map['status'] ?? map['status_konsultasi'] ?? '').toString().toLowerCase();
+      final tgl = map['tanggal_konsultasi']?.toString();
+      final jamMulai = map['jam_mulai']?.toString();
+      final jamSelesai = map['jam_selesai']?.toString();
+      final eval = TimeUtils.evaluateConsultationSchedule(
+        tanggalKonsultasi: tgl,
+        jamMulai: jamMulai,
+        jamSelesai: jamSelesai,
+        status: statusStr,
+      );
+
       KonsultasiStatus status;
-      if (statusStr == 'selesai' || statusStr == 'completed') {
+      if (eval.isCompleted) {
         status = KonsultasiStatus.selesai;
-      } else if (statusStr == 'terjadwal' || statusStr == 'scheduled' || statusStr == 'menunggu' || statusStr == 'pending') {
+      } else if (eval.isWaiting) {
         status = KonsultasiStatus.terjadwal;
       } else {
         status = KonsultasiStatus.berlangsung;
@@ -100,12 +110,24 @@ class _DokterKonsultasiScreenState extends State<DokterKonsultasiScreen> {
 
       // Scheduled time text
       String timeText = 'Hari ini';
-      final tgl = map['tanggal_konsultasi'];
       final cleanTime = TimeUtils.cleanTimeString(map['jam_mulai']);
-      if (cleanTime != null && cleanTime.isNotEmpty) {
+      if (tgl != null && tgl.isNotEmpty && cleanTime != null && cleanTime.isNotEmpty) {
+        timeText = '${TimeUtils.formatDate(tgl, useIndonesianMonth: true)} • ${eval.formattedTimeRange}';
+      } else if (cleanTime != null && cleanTime.isNotEmpty) {
         timeText = '$cleanTime WIB';
-      } else if (tgl != null) {
+      } else if (tgl != null && tgl.isNotEmpty) {
         timeText = TimeUtils.formatDate(tgl, useIndonesianMonth: true);
+      }
+
+      final List<String> allIds = [if (id.isNotEmpty) id];
+      final rawAllIds = (map['all_consultation_ids'] ?? '').toString();
+      if (rawAllIds.isNotEmpty) {
+        for (final part in rawAllIds.split(',')) {
+          final p = part.trim();
+          if (p.isNotEmpty && !allIds.contains(p)) {
+            allIds.add(p);
+          }
+        }
       }
 
       // Message count & last message
@@ -182,6 +204,10 @@ class _DokterKonsultasiScreenState extends State<DokterKonsultasiScreen> {
           patientId: patientId,
           avatarUrl: avatarUrl,
           patient: patientObj,
+          scheduledDate: tgl,
+          scheduledStartTime: jamMulai,
+          scheduledEndTime: jamSelesai,
+          allConsultationIds: allIds,
         ),
       );
     }
@@ -246,21 +272,51 @@ class _DokterKonsultasiScreenState extends State<DokterKonsultasiScreen> {
 
   List<DokterConsultation> _getFilteredConsultations() {
     final all = _allConsultations;
-    List<DokterConsultation> list;
+
+    // 1. Deduplikasi per pasien terlebih dahulu di seluruh daftar agar setiap pasien hanya memiliki tepat 1 kartu
+    // (menampilkan jadwal konsultasi terbaru/teraktif dan melanjutkan room chat sebelumnya)
+    final Map<String, DokterConsultation> deduplicatedAll = {};
+    final Map<String, List<String>> mergedIdsByPatient = {};
+
+    for (final item in all) {
+      if (_liveConsultations.isEmpty && _selectedFilterIndex == 0 && item.id == 'c-3') {
+        continue;
+      }
+      final patientKey = item.patientName.toLowerCase().trim();
+      final idsList = mergedIdsByPatient.putIfAbsent(patientKey, () => <String>[]);
+      if (item.id.isNotEmpty && !idsList.contains(item.id)) {
+        idsList.add(item.id);
+      }
+      if (item.allConsultationIds != null) {
+        for (final cid in item.allConsultationIds!) {
+          if (cid.isNotEmpty && !idsList.contains(cid)) {
+            idsList.add(cid);
+          }
+        }
+      }
+
+      if (!deduplicatedAll.containsKey(patientKey)) {
+        deduplicatedAll[patientKey] = item;
+      } else {
+        final existing = deduplicatedAll[patientKey]!;
+        if (_consultationPriority(item.status) > _consultationPriority(existing.status)) {
+          deduplicatedAll[patientKey] = item;
+        }
+      }
+    }
+
+    List<DokterConsultation> list = deduplicatedAll.entries.map((entry) {
+      return entry.value.copyWith(
+        allConsultationIds: mergedIdsByPatient[entry.key],
+      );
+    }).toList();
 
     if (_selectedFilterIndex == 1) {
       // Terjadwal tab
-      list = all.where((item) => item.status == KonsultasiStatus.terjadwal).toList();
+      list = list.where((item) => item.status == KonsultasiStatus.terjadwal).toList();
     } else if (_selectedFilterIndex == 2) {
       // Selesai tab
-      list = all.where((item) => item.status == KonsultasiStatus.selesai).toList();
-    } else {
-      // Semua tab: Matches all items except purely mock c-3 if mock-only
-      if (_liveConsultations.isEmpty) {
-        list = all.where((item) => item.id != 'c-3').toList();
-      } else {
-        list = all;
-      }
+      list = list.where((item) => item.status == KonsultasiStatus.selesai).toList();
     }
 
     if (_searchQuery.trim().isNotEmpty) {
@@ -270,22 +326,7 @@ class _DokterKonsultasiScreenState extends State<DokterKonsultasiScreen> {
       }).toList();
     }
 
-    // Deduplikasi per pasien agar setiap pasien hanya memiliki tepat 1 kartu (tidak dobel-dobel)
-    final Map<String, DokterConsultation> deduplicated = {};
-    for (var item in list) {
-      final patientKey = item.patientName.toLowerCase().trim();
-      if (!deduplicated.containsKey(patientKey)) {
-        deduplicated[patientKey] = item;
-      } else {
-        final existing = deduplicated[patientKey]!;
-        // Prioritaskan status: berlangsung > terjadwal > selesai
-        if (_consultationPriority(item.status) > _consultationPriority(existing.status)) {
-          deduplicated[patientKey] = item;
-        }
-      }
-    }
-
-    return deduplicated.values.toList();
+    return list;
   }
 
   DokterPatient _findPatient(String patientId) {
@@ -311,11 +352,20 @@ class _DokterKonsultasiScreenState extends State<DokterKonsultasiScreen> {
       }
     });
 
+    final String statusKey = item.status == KonsultasiStatus.selesai
+        ? 'selesai'
+        : (item.status == KonsultasiStatus.terjadwal ? 'terjadwal' : 'berlangsung');
+
     Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => DokterRoomChatScreen(
           patient: patient,
           consultationId: item.id,
+          allConsultationIds: item.allConsultationIds,
+          scheduledDate: item.scheduledDate,
+          scheduledTime: item.scheduledStartTime ?? item.scheduledTimeText,
+          scheduledEndTime: item.scheduledEndTime,
+          consultationStatus: statusKey,
         ),
       ),
     ).then((_) {
@@ -725,21 +775,23 @@ class _DokterKonsultasiScreenState extends State<DokterKonsultasiScreen> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Text(
-                    isCompleted ? 'Lihat Riwayat Chat' : 'Mulai Chat',
+                    isCompleted
+                        ? 'Lihat Riwayat'
+                        : (isScheduled ? 'Menunggu Jadwal' : 'Mulai Chat'),
                     style: GoogleFonts.inter(
                       fontSize: 14,
                       fontWeight: FontWeight.w700,
                       color: Colors.white,
                     ),
                   ),
-                  if (!isCompleted) ...[
-                    const SizedBox(width: 8),
-                    const Icon(
-                      Icons.chat_bubble_outline_rounded,
-                      size: 16,
-                      color: Colors.white,
-                    ),
-                  ],
+                  const SizedBox(width: 8),
+                  Icon(
+                    isCompleted
+                        ? Icons.history_rounded
+                        : (isScheduled ? Icons.schedule_rounded : Icons.chat_bubble_outline_rounded),
+                    size: 16,
+                    color: Colors.white,
+                  ),
                 ],
               ),
             ),

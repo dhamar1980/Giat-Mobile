@@ -2408,9 +2408,19 @@ class SupabaseAdminService {
           p.redirect_url,
           COALESCE(a.nama_apotek, 'Apotek Kimia Farma Jember') AS nama_apotek,
           a.alamat AS alamat_apotek,
-          a.lokasi_lat_long AS lokasi_lat_long_apotek
+          a.lokasi_lat_long AS lokasi_lat_long_apotek,
+          COALESCE(pas.nama, p.nama_penerima, 'Pasien GIAT') AS nama_pasien,
+          pas.jenis_kelamin,
+          pas.tanggal_lahir::text AS tanggal_lahir,
+          COALESCE(p.alamat_pengiriman, pas.alamat, 'Kabupaten Jember, Jawa Timur') AS alamat_pasien,
+          r.no_resep,
+          r.tanggal_resep::text AS tanggal_resep,
+          COALESCE(d.nama, '') AS nama_dokter
         FROM pesanan_obat p
         LEFT JOIN apotek a ON TRIM(a.id_apotek) = TRIM(p.id_apotek)
+        LEFT JOIN pasien pas ON TRIM(pas.id_pasien) = TRIM(p.id_pasien)
+        LEFT JOIN resep r ON TRIM(r.id) = TRIM(p.id_resep)
+        LEFT JOIN dokter d ON TRIM(d.id_dokter) = TRIM(r.id_dokter)
         WHERE TRIM(p.id) = @searchId OR TRIM(p.no_pesanan) = @searchId
         LIMIT 1
         ''',
@@ -2424,16 +2434,20 @@ class SupabaseAdminService {
         final itemRows = await _exec(
           '''
           SELECT 
-            TRIM(id) AS id,
-            TRIM(id_pesanan) AS id_pesanan,
-            TRIM(id_obat) AS id_obat,
-            nama_obat,
-            jumlah,
-            harga_satuan,
-            subtotal
-          FROM pesanan_obat_items
-          WHERE TRIM(id_pesanan) = @pId
-          ORDER BY created_at ASC
+            TRIM(poi.id) AS id,
+            TRIM(poi.id_pesanan) AS id_pesanan,
+            TRIM(poi.id_obat) AS id_obat,
+            poi.nama_obat,
+            poi.jumlah,
+            poi.harga_satuan,
+            poi.subtotal,
+            COALESCE(o.bentuk_sediaan, 'Tablet') AS bentuk_sediaan,
+            COALESCE(o.satuan_kemasan, 'Strip / Box') AS satuan_kemasan,
+            COALESCE(o.stok_total, 100) AS stok_total
+          FROM pesanan_obat_items poi
+          LEFT JOIN obat o ON TRIM(o.id_obat) = TRIM(poi.id_obat)
+          WHERE TRIM(poi.id_pesanan) = @pId
+          ORDER BY poi.created_at ASC
           ''',
           parameters: {'pId': pId},
         );
@@ -2588,9 +2602,17 @@ class SupabaseAdminService {
         pan.keluhan AS keluhan_pantau,
         pan.detail_keluhan AS detail_keluhan_pantau,
         (
+          SELECT STRING_AGG(TRIM(k_pair.id), ',')
+          FROM konsultasi k_pair
+          WHERE TRIM(k_pair.id_pasien) = TRIM(k.id_pasien)
+            AND TRIM(k_pair.id_dokter) = TRIM(k.id_dokter)
+        ) AS all_consultation_ids,
+        (
           SELECT COUNT(*) 
-          FROM konsultasi_pesan m 
-          WHERE TRIM(m.id_konsultasi) = TRIM(k.id)
+          FROM konsultasi_pesan m
+          JOIN konsultasi k_m ON TRIM(k_m.id) = TRIM(m.id_konsultasi)
+          WHERE TRIM(k_m.id_pasien) = TRIM(k.id_pasien)
+            AND TRIM(k_m.id_dokter) = TRIM(k.id_dokter)
             AND m.is_read = false
             AND TRIM(m.id_sender) != @docId
         ) AS unread_count,
@@ -2598,7 +2620,9 @@ class SupabaseAdminService {
           (
             SELECT m.pesan
             FROM konsultasi_pesan m
-            WHERE TRIM(m.id_konsultasi) = TRIM(k.id)
+            JOIN konsultasi k_m ON TRIM(k_m.id) = TRIM(m.id_konsultasi)
+            WHERE TRIM(k_m.id_pasien) = TRIM(k.id_pasien)
+              AND TRIM(k_m.id_dokter) = TRIM(k.id_dokter)
               AND TRIM(m.id_sender) != @docId
             ORDER BY m.created_at DESC
             LIMIT 1
@@ -2606,7 +2630,9 @@ class SupabaseAdminService {
           (
             SELECT m.pesan
             FROM konsultasi_pesan m
-            WHERE TRIM(m.id_konsultasi) = TRIM(k.id)
+            JOIN konsultasi k_m ON TRIM(k_m.id) = TRIM(m.id_konsultasi)
+            WHERE TRIM(k_m.id_pasien) = TRIM(k.id_pasien)
+              AND TRIM(k_m.id_dokter) = TRIM(k.id_dokter)
             ORDER BY m.created_at DESC
             LIMIT 1
           )
@@ -2615,7 +2641,9 @@ class SupabaseAdminService {
           (
             SELECT m.created_at
             FROM konsultasi_pesan m
-            WHERE TRIM(m.id_konsultasi) = TRIM(k.id)
+            JOIN konsultasi k_m ON TRIM(k_m.id) = TRIM(m.id_konsultasi)
+            WHERE TRIM(k_m.id_pasien) = TRIM(k.id_pasien)
+              AND TRIM(k_m.id_dokter) = TRIM(k.id_dokter)
               AND TRIM(m.id_sender) != @docId
             ORDER BY m.created_at DESC
             LIMIT 1
@@ -2623,7 +2651,9 @@ class SupabaseAdminService {
           (
             SELECT m.created_at
             FROM konsultasi_pesan m
-            WHERE TRIM(m.id_konsultasi) = TRIM(k.id)
+            JOIN konsultasi k_m ON TRIM(k_m.id) = TRIM(m.id_konsultasi)
+            WHERE TRIM(k_m.id_pasien) = TRIM(k.id_pasien)
+              AND TRIM(k_m.id_dokter) = TRIM(k.id_dokter)
             ORDER BY m.created_at DESC
             LIMIT 1
           )
@@ -2988,7 +3018,16 @@ class SupabaseAdminService {
         '''
         UPDATE konsultasi_pesan
         SET is_read = true
-        WHERE TRIM(id_konsultasi) = @consId
+        WHERE (
+          TRIM(id_konsultasi) = @consId
+          OR TRIM(id_konsultasi) IN (
+            SELECT TRIM(k_all.id)
+            FROM konsultasi k_all
+            JOIN konsultasi k_ref ON TRIM(k_ref.id_pasien) = TRIM(k_all.id_pasien)
+                                 AND TRIM(k_ref.id_dokter) = TRIM(k_all.id_dokter)
+            WHERE TRIM(k_ref.id) = @consId
+          )
+        )
           AND is_read = false
           AND TRIM(id_sender) != @readerId
         ''',
@@ -3002,7 +3041,16 @@ class SupabaseAdminService {
         '''
         UPDATE konsultasi_pesan
         SET is_read = true
-        WHERE TRIM(id_konsultasi) = @consId
+        WHERE (
+          TRIM(id_konsultasi) = @consId
+          OR TRIM(id_konsultasi) IN (
+            SELECT TRIM(k_all.id)
+            FROM konsultasi k_all
+            JOIN konsultasi k_ref ON TRIM(k_ref.id_pasien) = TRIM(k_all.id_pasien)
+                                 AND TRIM(k_ref.id_dokter) = TRIM(k_all.id_dokter)
+            WHERE TRIM(k_ref.id) = @consId
+          )
+        )
           AND is_read = false
         ''',
         parameters: {'consId': consId},
@@ -3713,6 +3761,8 @@ class SupabaseAdminService {
   }
 
   /// Mengambil daftar pesan chat dari tabel `konsultasi_pesan` di Supabase untuk sesi konsultasi tertentu
+  /// Sekaligus menggabungkan seluruh riwayat chat sebelumnya antara pasangan (id_pasien, id_dokter) yang sama
+  /// agar room chat terus berlanjut pada konsultasi ke-2, ke-3, dan seterusnya.
   Future<List<Map<String, dynamic>>> fetchConsultationMessages(String consultationId) async {
     if (_isTest) return [];
     final consId = consultationId.trim();
@@ -3737,12 +3787,221 @@ class SupabaseAdminService {
       LEFT JOIN konsultasi k ON TRIM(k.id) = TRIM(m.id_konsultasi)
       LEFT JOIN "user" u ON TRIM(u.id) = TRIM(m.id_sender)
       WHERE TRIM(m.id_konsultasi) = @consId
+         OR TRIM(m.id_konsultasi) IN (
+           SELECT TRIM(k_all.id)
+           FROM konsultasi k_all
+           JOIN konsultasi k_ref ON TRIM(k_ref.id_pasien) = TRIM(k_all.id_pasien)
+                                AND TRIM(k_ref.id_dokter) = TRIM(k_all.id_dokter)
+           WHERE TRIM(k_ref.id) = @consId
+         )
       ORDER BY m.created_at ASC
       ''',
       parameters: {'consId': consId},
     );
 
     return rows.map((r) => _normalizeMap(r.toColumnMap())).toList();
+  }
+
+  /// Mengambil daftar konsultasi milik pasien dari Supabase PostgreSQL
+  Future<List<Map<String, dynamic>>> fetchPasienConsultations({String? pasienId}) async {
+    if (_isTest) return [];
+    final pid = await resolveCurrentPasienId(overridePasienId: pasienId);
+    if (pid == null) return [];
+
+    final rows = await _exec(
+      '''
+      SELECT
+        TRIM(k.id) AS id,
+        TRIM(k.id) AS id_konsultasi,
+        TRIM(k.id_pasien) AS id_pasien,
+        TRIM(k.id_dokter) AS id_dokter,
+        k.tanggal_konsultasi::text AS tanggal_konsultasi,
+        k.jam_mulai::text AS jam_mulai,
+        k.jam_selesai::text AS jam_selesai,
+        k.keluhan_awal,
+        k.keluhan_awal AS isi_konsultasi,
+        k.jenis_layanan,
+        k.status,
+        k.status AS status_konsultasi,
+        k.created_at,
+        k.updated_at,
+        COALESCE(d.nama, 'Dokter GIAT') AS nama_dokter,
+        COALESCE(d.spesialisasi, 'Spesialis Ginjal & Hipertensi') AS spesialisasi,
+        d.institusi,
+        d.foto_profile,
+        d.tarif_konsultasi,
+        COALESCE(kp.status_bayar, 'lunas') AS status_bayar,
+        COALESCE(kp.status_bayar, 'lunas') AS status_pembayaran,
+        kp.no_invoice,
+        kp.snap_token,
+        kp.redirect_url,
+        (
+          SELECT STRING_AGG(TRIM(k_pair.id), ',')
+          FROM konsultasi k_pair
+          WHERE TRIM(k_pair.id_pasien) = TRIM(k.id_pasien)
+            AND TRIM(k_pair.id_dokter) = TRIM(k.id_dokter)
+        ) AS all_consultation_ids
+      FROM konsultasi k
+      LEFT JOIN dokter d ON TRIM(d.id_dokter) = TRIM(k.id_dokter)
+      LEFT JOIN konsultasi_pembayaran kp ON TRIM(kp.id_konsultasi) = TRIM(k.id)
+      WHERE TRIM(k.id_pasien) = @pid
+      ORDER BY COALESCE(k.updated_at, k.created_at) DESC, k.tanggal_konsultasi DESC, k.jam_mulai DESC
+      ''',
+      parameters: {'pid': pid},
+    );
+
+    return rows.map((r) {
+      final map = _normalizeMap(r.toColumnMap());
+      map['dokter'] = {
+        'id': map['id_dokter'],
+        'id_dokter': map['id_dokter'],
+        'nama': map['nama_dokter'],
+        'spesialisasi': map['spesialisasi'],
+        'institusi': map['institusi'],
+        'foto_profile': map['foto_profile'],
+        'tarif_konsultasi': map['tarif_konsultasi'],
+      };
+      return map;
+    }).toList();
+  }
+
+  /// Mengambil informasi jadwal konsultasi terbaru beserta semua ID konsultasi untuk pasangan (id_pasien, id_dokter)
+  Future<Map<String, dynamic>?> fetchConsultationScheduleInfo(String consultationId) async {
+    if (_isTest) return null;
+    final consId = consultationId.trim();
+    if (consId.isEmpty) return null;
+
+    final rows = await _exec(
+      '''
+      WITH ref_pair AS (
+        SELECT TRIM(id_pasien) AS id_pasien, TRIM(id_dokter) AS id_dokter
+        FROM konsultasi
+        WHERE TRIM(id) = @consId
+        LIMIT 1
+      )
+      SELECT
+        TRIM(k.id) AS id,
+        TRIM(k.id) AS id_konsultasi,
+        TRIM(k.id_pasien) AS id_pasien,
+        TRIM(k.id_dokter) AS id_dokter,
+        k.tanggal_konsultasi::text AS tanggal_konsultasi,
+        k.jam_mulai::text AS jam_mulai,
+        k.jam_selesai::text AS jam_selesai,
+        k.keluhan_awal,
+        k.status,
+        k.status AS status_konsultasi,
+        COALESCE(d.nama, 'Dokter GIAT') AS nama_dokter,
+        COALESCE(d.spesialisasi, 'Spesialis Ginjal & Hipertensi') AS spesialisasi,
+        d.foto_profile AS foto_dokter,
+        COALESCE(p.nama, 'Pasien GIAT') AS nama_pasien,
+        (
+          SELECT STRING_AGG(TRIM(k_pair.id), ',')
+          FROM konsultasi k_pair
+          WHERE TRIM(k_pair.id_pasien) = TRIM(k.id_pasien)
+            AND TRIM(k_pair.id_dokter) = TRIM(k.id_dokter)
+        ) AS all_consultation_ids
+      FROM konsultasi k
+      LEFT JOIN dokter d ON TRIM(d.id_dokter) = TRIM(k.id_dokter)
+      LEFT JOIN pasien p ON TRIM(p.id_pasien) = TRIM(k.id_pasien)
+      LEFT JOIN konsultasi_pembayaran kp ON TRIM(kp.id_konsultasi) = TRIM(k.id)
+      WHERE (TRIM(k.id_pasien), TRIM(k.id_dokter)) IN (SELECT id_pasien, id_dokter FROM ref_pair)
+        AND (
+          TRIM(k.id) = @consId
+          OR LOWER(TRIM(COALESCE(kp.status_bayar, 'lunas'))) IN ('lunas', 'settlement', 'capture', 'paid', 'success')
+        )
+      ORDER BY
+        CASE WHEN TRIM(k.id) = @consId THEN 0 ELSE 1 END,
+        COALESCE(k.updated_at, k.created_at) DESC
+      LIMIT 1
+      ''',
+      parameters: {'consId': consId},
+    );
+
+    if (rows.isEmpty) return null;
+    final map = _normalizeMap(rows.first.toColumnMap());
+    map['dokter'] = {
+      'id': map['id_dokter'],
+      'id_dokter': map['id_dokter'],
+      'nama': map['nama_dokter'],
+      'spesialisasi': map['spesialisasi'],
+      'foto_profile': map['foto_dokter'],
+    };
+    return map;
+  }
+
+  /// Menyinkronkan jadwal hari (tanggal_konsultasi) dan jam (jam_mulai, jam_selesai) yang dipilih pasien ke Supabase
+  /// sehingga validasi jam & hari konsultasi 100% akurat sesuai pilihan pasien.
+  Future<void> syncBookedConsultationSchedule({
+    required String consultationId,
+    String? selectedIsoDate,
+    String? selectedDateText,
+    required String selectedTimeText,
+    bool markPaid = false,
+  }) async {
+    if (_isTest) return;
+    final consId = consultationId.trim();
+    if (consId.isEmpty) return;
+
+    try {
+      final eval = TimeUtils.evaluateConsultationSchedule(
+        tanggalKonsultasi: (selectedIsoDate != null && selectedIsoDate.trim().isNotEmpty)
+            ? selectedIsoDate
+            : selectedDateText,
+        jamMulai: selectedTimeText,
+      );
+
+      final startDt = eval.startDateTime;
+      final endDt = eval.endDateTime;
+      if (startDt == null || endDt == null) return;
+
+      final dbDate =
+          '${startDt.year.toString().padLeft(4, '0')}-${startDt.month.toString().padLeft(2, '0')}-${startDt.day.toString().padLeft(2, '0')}';
+      final dbStartTime =
+          '${startDt.hour.toString().padLeft(2, '0')}:${startDt.minute.toString().padLeft(2, '0')}:00';
+      final dbEndTime =
+          '${endDt.hour.toString().padLeft(2, '0')}:${endDt.minute.toString().padLeft(2, '0')}:00';
+
+      final targetStatus = eval.isActive ? 'berlangsung' : (eval.isCompleted ? 'selesai' : 'terjadwal');
+
+      await _exec(
+        '''
+        UPDATE konsultasi
+        SET tanggal_konsultasi = @tgl::date,
+            jam_mulai = @jamMulai::time,
+            jam_selesai = @jamSelesai::time,
+            status = CASE
+              WHEN @markPaid = true THEN @targetStatus
+              WHEN LOWER(TRIM(status)) IN ('selesai', 'dibatalkan') THEN @targetStatus
+              ELSE status
+            END,
+            updated_at = NOW()
+        WHERE TRIM(id) = @consId
+        ''',
+        parameters: {
+          'consId': consId,
+          'tgl': dbDate,
+          'jamMulai': dbStartTime,
+          'jamSelesai': dbEndTime,
+          'markPaid': markPaid,
+          'targetStatus': targetStatus,
+        },
+      );
+
+      if (markPaid) {
+        await _exec(
+          '''
+          UPDATE konsultasi_pembayaran
+          SET status_bayar = 'lunas',
+              waktu_bayar = COALESCE(waktu_bayar, NOW()),
+              updated_at = NOW()
+          WHERE TRIM(id_konsultasi) = @consId
+          ''',
+          parameters: {'consId': consId},
+        );
+      }
+    } catch (e) {
+      debugPrint('Warning syncBookedConsultationSchedule: $e');
+    }
   }
 
   /// Menyimpan pesan chat baru ke tabel `konsultasi_pesan` di Supabase
@@ -4550,13 +4809,12 @@ class SupabaseAdminService {
       try {
         await _exec(
           '''
-          INSERT INTO pesanan_obat_trackings (id, id_pesanan, status, keterangan, created_at, updated_at)
+          INSERT INTO pesanan_obat_trackings (id, id_pesanan, status, keterangan, created_at)
           VALUES (
             gen_random_uuid()::text,
             @idPesanan,
             'Pembayaran Lunas',
             @ket,
-            NOW(),
             NOW()
           )
           ''',
@@ -4679,6 +4937,28 @@ class SupabaseAdminService {
       apotekName: apotekName,
     );
     if (aptId == null) return null;
+
+    if (data.containsKey('current_password')) {
+      final curPass = (data['current_password'] ?? '').toString();
+      final checkPass = await _exec(
+        r'''
+        SELECT (
+          (extensions.crypt(@currentPass, replace(password, '$2y$', '$2a$')) = replace(password, '$2y$', '$2a$'))
+          OR password = @currentPass
+        ) AS is_valid
+        FROM "user"
+        WHERE TRIM(id) = @id
+        LIMIT 1
+        ''',
+        parameters: {
+          'id': aptId,
+          'currentPass': curPass,
+        },
+      );
+      if (checkPass.isEmpty || checkPass.first.toColumnMap()['is_valid'] != true) {
+        throw Exception('Kata sandi saat ini tidak sesuai.');
+      }
+    }
 
     final current = await fetchApotekProfileFull(apotekId: aptId) ?? <String, dynamic>{};
     final namaApotek = (data['nama_apotek'] ?? data['nama'] ?? data['name'] ?? current['nama_apotek'] ?? 'Apotek Mitra GIAT').toString().trim();
@@ -5371,13 +5651,12 @@ class SupabaseAdminService {
       try {
         await _exec(
           '''
-          INSERT INTO pesanan_obat_trackings (id, id_pesanan, status, keterangan, created_at, updated_at)
+          INSERT INTO pesanan_obat_trackings (id, id_pesanan, status, keterangan, created_at)
           VALUES (
             gen_random_uuid()::text,
             @oid,
             'Resep Diverifikasi Apotek',
             @ket,
-            NOW(),
             NOW()
           )
           ''',
@@ -5583,8 +5862,8 @@ class SupabaseAdminService {
     try {
       await _exec(
         '''
-        INSERT INTO pesanan_obat_trackings (id, id_pesanan, status, keterangan, created_at, updated_at)
-        VALUES (gen_random_uuid()::text, @oid, @title, @desc, NOW(), NOW())
+        INSERT INTO pesanan_obat_trackings (id, id_pesanan, status, keterangan, created_at)
+        VALUES (gen_random_uuid()::text, @oid, @title, @desc, NOW())
         ''',
         parameters: {
           'oid': ordId,
@@ -5720,13 +5999,33 @@ class SupabaseAdminService {
       'des': 12, 'desember': 12,
     };
 
+    // Tangani format MM/DD/YYYY dari picker (misal 12/31/2028) maupun DD/MM/YYYY
+    if (clean.contains('/')) {
+      final slashParts = clean.split('/');
+      if (slashParts.length == 3) {
+        final p0 = int.tryParse(slashParts[0].trim()) ?? 1;
+        final p1 = int.tryParse(slashParts[1].trim()) ?? 1;
+        final y = int.tryParse(slashParts[2].trim()) ?? (DateTime.now().year + 2);
+        if (p0 <= 12 && p1 > 12) {
+          return DateTime(y, p0, p1); // MM/DD/YYYY
+        } else if (p0 > 12 && p1 <= 12) {
+          return DateTime(y, p1, p0); // DD/MM/YYYY
+        } else {
+          return DateTime(y, p0, p1); // Default MM/DD/YYYY pada field mm/dd/yyyy
+        }
+      }
+    }
+
     final parts = clean.split(RegExp(r'[\s/\-]+'));
     if (parts.length >= 3) {
       final d = int.tryParse(parts[0]) ?? 1;
       final mKey = parts[1].toLowerCase();
       final m = months[mKey] ?? int.tryParse(parts[1]) ?? 12;
       final y = int.tryParse(parts[2]) ?? (DateTime.now().year + 2);
-      return DateTime(y, m, d);
+      if (m > 12 && d <= 12) {
+        return DateTime(y, d, m);
+      }
+      return DateTime(y, m.clamp(1, 12), d.clamp(1, 31));
     }
     return DateTime(DateTime.now().year + 2, 12, 31);
   }
@@ -5965,12 +6264,49 @@ class SupabaseAdminService {
         'created_at': rawTime,
         'type': 'pesanan',
         'meta': {
+          'id_pesanan': ord['id'],
           'no_pesanan': noPesanan,
+          'status_pesanan': statusPesanan,
           'nama_pasien': namaPasien,
           'alamat_pasien': alamatPasien,
+          'no_resep': ord['no_resep'] ?? '',
+          'nama_dokter': ord['nama_dokter'] ?? '',
+          'tanggal_resep': ord['tanggal_resep'] ?? '',
           'total_bayar': totalBayar,
           'ongkos_kirim': ongkir,
           'items': ord['items'] ?? [],
+          'apoteker': apotekerName,
+          'nama_apotek': profile?['nama_apotek'] ?? 'Apotek Kimia Farma Jember',
+          'sipa': sipaNo,
+        },
+      });
+    }
+
+    // 1b. Aktivitas Verifikasi Resep Dokter
+    final recipes = await fetchApotekResepList(apotekId: aptId);
+    for (final rx in recipes.take(10)) {
+      final noResep = (rx['no_resep'] ?? rx['id'] ?? 'RX-GIAT').toString();
+      final namaPasien = (rx['nama_pasien'] ?? 'Pasien GIAT').toString();
+      final namaDokter = (rx['nama_dokter'] ?? 'dr. Spesialis GIAT').toString();
+      final statusRx = (rx['status'] ?? 'sudah_ditebus').toString();
+      final rawTime = (rx['updated_at'] ?? rx['created_at'] ?? '').toString();
+      final isVerif = statusRx == 'diverifikasi' || statusRx == 'selesai';
+      activities.add({
+        'id': 'act-rx-${rx['id']}',
+        'title': isVerif ? 'Menerima Resep Dokter' : 'Resep Baru Masuk',
+        'subtitle': isVerif
+            ? '$noResep ($namaPasien) • Diverifikasi dari $namaDokter'
+            : '$noResep ($namaPasien) • Menunggu verifikasi resep $namaDokter',
+        'created_at': rawTime,
+        'type': 'resep',
+        'meta': {
+          'id_resep': rx['id'],
+          'no_resep': noResep,
+          'nama_pasien': namaPasien,
+          'nama_dokter': namaDokter,
+          'tanggal_resep': rx['tanggal_resep'] ?? '',
+          'status': statusRx,
+          'items': rx['items'] ?? [],
           'apoteker': apotekerName,
           'sipa': sipaNo,
         },

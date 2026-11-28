@@ -669,6 +669,30 @@ class _DokterListScreenState extends State<DokterListScreen> {
   // ───────────────────────────────────────────────────────────────────────────
   // VIEW: KONSULTASI SAYA (KONSULTASI MENDATANG & RIWAYAT KONSULTASI)
   // ───────────────────────────────────────────────────────────────────────────
+  ConsultationScheduleEvaluation _evaluateCardSchedule(Map<String, dynamic> c) {
+    final rawTanggal = c['tanggal_konsultasi'] ?? c['tanggal'] ?? c['created_at'];
+    final rawJamMulai = c['jam_mulai'];
+    final rawJamSelesai = c['jam_selesai'];
+    final status = c['status'] ?? c['status_konsultasi'];
+    return TimeUtils.evaluateConsultationSchedule(
+      tanggalKonsultasi: rawTanggal,
+      jamMulai: rawJamMulai,
+      jamSelesai: rawJamSelesai,
+      status: status,
+    );
+  }
+
+  int _schedulePhasePriority(ConsultationSchedulePhase phase) {
+    switch (phase) {
+      case ConsultationSchedulePhase.active:
+        return 3;
+      case ConsultationSchedulePhase.waiting:
+        return 2;
+      case ConsultationSchedulePhase.completed:
+        return 1;
+    }
+  }
+
   Widget _buildKonsultasiSayaView() {
     if (_isLoadingConsultations) {
       return const Padding(
@@ -679,28 +703,22 @@ class _DokterListScreenState extends State<DokterListScreen> {
       );
     }
 
-    final upcomingRaw = _myConsultations.where((c) {
-      if (!_isPaidConsultation(c)) return false;
-      final status = (c['status'] ?? c['status_konsultasi'] ?? '').toString().toLowerCase();
-      final isNotFinished = status != 'selesai' && status != 'dibatalkan' && status != 'cancelled';
+    // Filter hanya konsultasi yang sudah dibayar, lalu urutkan dari yang paling aktif & terbaru
+    final paidConsultations = _myConsultations.where(_isPaidConsultation).toList();
+    paidConsultations.sort((a, b) {
+      final evalA = _evaluateCardSchedule(a);
+      final evalB = _evaluateCardSchedule(b);
 
-      return isNotFinished;
-    }).toList();
+      final prioComp = _schedulePhasePriority(evalB.phase)
+          .compareTo(_schedulePhasePriority(evalA.phase));
+      if (prioComp != 0) return prioComp;
 
-    // Urutkan upcoming: yang sedang 'berlangsung'/'aktif' diutamakan, lalu urutkan dari waktu terbaru
-    upcomingRaw.sort((a, b) {
-      final statusA = (a['status'] ?? a['status_konsultasi'] ?? '').toString().toLowerCase();
-      final statusB = (b['status'] ?? b['status_konsultasi'] ?? '').toString().toLowerCase();
-
-      final isOngoingA = statusA == 'berlangsung' || statusA == 'aktif';
-      final isOngoingB = statusB == 'berlangsung' || statusB == 'aktif';
-
-      if (isOngoingA && !isOngoingB) return -1;
-      if (!isOngoingA && isOngoingB) return 1;
-
-      final timeA = TimeUtils.toIndonesianTime(a['created_at'] ?? a['tanggal_konsultasi'] ?? a['tanggal'] ?? '');
-      final timeB = TimeUtils.toIndonesianTime(b['created_at'] ?? b['tanggal_konsultasi'] ?? b['tanggal'] ?? '');
-
+      final timeA = TimeUtils.toIndonesianTime(
+        a['updated_at'] ?? a['created_at'] ?? a['tanggal_konsultasi'] ?? a['tanggal'] ?? '',
+      );
+      final timeB = TimeUtils.toIndonesianTime(
+        b['updated_at'] ?? b['created_at'] ?? b['tanggal_konsultasi'] ?? b['tanggal'] ?? '',
+      );
       final compTime = timeB.compareTo(timeA);
       if (compTime != 0) return compTime;
 
@@ -709,37 +727,46 @@ class _DokterListScreenState extends State<DokterListScreen> {
       return idB.compareTo(idA);
     });
 
-    // Deduplikasi upcoming: 1 dokter hanya tampil 1 sesi konsultasi aktif (sesi terbaru/berlangsung)
-    final List<Map<String, dynamic>> upcoming = [];
-    final Set<String> seenUpcomingDoctors = {};
+    // Deduplikasi 1 kartu per Dokter di seluruh halaman (baik untuk konsultasi ke-1, ke-2, dst.)
+    // Sekaligus kumpulkan seluruh ID konsultasi sebelumnya dengan dokter tersebut agar room chat terus berlanjut.
+    final Map<String, Map<String, dynamic>> uniqueByDoctor = {};
+    final Map<String, List<String>> doctorConsultationIds = {};
 
-    for (final c in upcomingRaw) {
+    for (final c in paidConsultations) {
       final docKey = _getConsultationDoctorKey(c);
-      if (!seenUpcomingDoctors.contains(docKey)) {
-        seenUpcomingDoctors.add(docKey);
-        upcoming.add(c);
+      final cId = (c['id'] ?? c['id_konsultasi'] ?? c['konsultasi_id'] ?? '').toString().trim();
+      final listIds = doctorConsultationIds.putIfAbsent(docKey, () => <String>[]);
+      if (cId.isNotEmpty && !listIds.contains(cId)) {
+        listIds.add(cId);
+      }
+      final rawAllIds = (c['all_consultation_ids'] ?? '').toString();
+      if (rawAllIds.isNotEmpty) {
+        for (final part in rawAllIds.split(',')) {
+          final p = part.trim();
+          if (p.isNotEmpty && !listIds.contains(p)) {
+            listIds.add(p);
+          }
+        }
+      }
+
+      if (!uniqueByDoctor.containsKey(docKey)) {
+        uniqueByDoctor[docKey] = Map<String, dynamic>.from(c);
       }
     }
 
-    final riwayatRaw = _myConsultations.where((c) {
-      if (!_isPaidConsultation(c)) return false;
-      final status = (c['status'] ?? c['status_konsultasi'] ?? '').toString().toLowerCase();
-      return status == 'selesai' || status == 'dibatalkan' || status == 'cancelled';
-    }).toList();
-
-    // Deduplikasi riwayat berdasarkan ID konsultasi agar data unik
+    final List<Map<String, dynamic>> upcoming = [];
     final List<Map<String, dynamic>> riwayat = [];
-    final Set<String> seenRiwayatIds = {};
 
-    for (final c in riwayatRaw) {
-      final id = (c['id'] ?? c['id_konsultasi'] ?? c['konsultasi_id'] ?? '').toString();
-      if (id.isNotEmpty) {
-        if (!seenRiwayatIds.contains(id)) {
-          seenRiwayatIds.add(id);
-          riwayat.add(c);
-        }
+    for (final entry in uniqueByDoctor.entries) {
+      final cardMap = entry.value;
+      final mergedIds = doctorConsultationIds[entry.key] ?? const <String>[];
+      cardMap['merged_consultation_ids'] = mergedIds;
+
+      final eval = _evaluateCardSchedule(cardMap);
+      if (eval.isCompleted) {
+        riwayat.add(cardMap);
       } else {
-        riwayat.add(c);
+        upcoming.add(cardMap);
       }
     }
 
@@ -1031,6 +1058,9 @@ class _DokterListScreenState extends State<DokterListScreen> {
 
   Widget _buildConsultationItemCard(Map<String, dynamic> c, {required bool isOngoing}) {
     final id = (c['id'] ?? c['id_konsultasi'] ?? c['konsultasi_id'] ?? '').toString();
+    final mergedIds = (c['merged_consultation_ids'] is List)
+        ? (c['merged_consultation_ids'] as List).map((e) => e.toString()).toList()
+        : <String>[if (id.isNotEmpty) id];
     final dokter = (c['dokter'] is Map) ? (c['dokter'] as Map) : <String, dynamic>{};
     String doctorName = (dokter['nama'] ?? c['nama_dokter'] ?? 'Dr. Anisa Putri').toString();
     String specialty = (dokter['spesialisasi'] ?? c['spesialisasi'] ?? 'Spesialis Penyakit Dalam').toString();
@@ -1039,13 +1069,16 @@ class _DokterListScreenState extends State<DokterListScreen> {
       specialty = 'Dokter Spesialis Penyakit Dalam';
     }
     final avatarUrl = ApiConfig.resolveImageUrl((dokter['foto_profile'] ?? dokter['foto_profil'] ?? c['foto_profile'] ?? '').toString());
+    final eval = _evaluateCardSchedule(c);
     final rawTanggal = (c['tanggal_konsultasi'] ?? c['tanggal'] ?? c['created_at'] ?? '').toString();
     final tanggal = rawTanggal.isNotEmpty
         ? TimeUtils.formatDate(rawTanggal, useIndonesianMonth: true, withDayName: true)
-        : 'Jadwal Aktif';
+        : eval.formattedDate;
 
     String jam;
-    if (c['jam_mulai'] != null && c['jam_mulai'].toString().isNotEmpty) {
+    if (eval.startDateTime != null && eval.endDateTime != null) {
+      jam = eval.formattedTimeRange;
+    } else if (c['jam_mulai'] != null && c['jam_mulai'].toString().isNotEmpty) {
       final rawJam = c['jam_mulai'].toString().trim();
       final parts = rawJam.split(':');
       if (parts.length >= 2) {
@@ -1060,6 +1093,32 @@ class _DokterListScreenState extends State<DokterListScreen> {
     } else {
       jam = 'Jadwal Medis';
     }
+
+    final bool isActivePhase = eval.isActive;
+    final bool isWaitingPhase = eval.isWaiting;
+    final Color badgeBgColor = isActivePhase
+        ? const Color(0xFFDCFCE7)
+        : (isWaitingPhase ? const Color(0xFFFEF3C7) : const Color(0xFFF1F5F9));
+    final Color badgeTextColor = isActivePhase
+        ? const Color(0xFF16A34A)
+        : (isWaitingPhase ? const Color(0xFFD97706) : const Color(0xFF64748B));
+    final String badgeLabel = eval.statusBadgeLabel;
+    final String buttonLabel = eval.pasienButtonLabel;
+    final IconData buttonIcon = isActivePhase
+        ? Icons.videocam_rounded
+        : (isWaitingPhase ? Icons.schedule_rounded : Icons.history_rounded);
+    final Color buttonBgColor = isActivePhase
+        ? _darkGreen
+        : (isWaitingPhase ? const Color(0xFFFFFBEB) : Colors.white);
+    final Color buttonFgColor = isActivePhase
+        ? Colors.white
+        : (isWaitingPhase ? const Color(0xFFB45309) : _darkGreen);
+    final BorderSide buttonBorder = isActivePhase
+        ? BorderSide.none
+        : BorderSide(
+            color: isWaitingPhase ? const Color(0xFFF59E0B) : _darkGreen,
+            width: 1.5,
+          );
 
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
@@ -1121,15 +1180,15 @@ class _DokterListScreenState extends State<DokterListScreen> {
                               Container(
                                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                                 decoration: BoxDecoration(
-                                  color: isOngoing ? const Color(0xFFDCFCE7) : const Color(0xFFF1F5F9),
+                                  color: badgeBgColor,
                                   borderRadius: BorderRadius.circular(6),
                                 ),
                                 child: Text(
-                                  isOngoing ? 'Aktif' : 'Selesai',
+                                  badgeLabel,
                                   style: GoogleFonts.inter(
                                     fontSize: 11,
                                     fontWeight: FontWeight.w700,
-                                    color: isOngoing ? const Color(0xFF16A34A) : const Color(0xFF64748B),
+                                    color: badgeTextColor,
                                   ),
                                 ),
                               ),
@@ -1203,9 +1262,9 @@ class _DokterListScreenState extends State<DokterListScreen> {
                   height: 48,
                   child: ElevatedButton(
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: isOngoing ? _darkGreen : Colors.white,
-                      foregroundColor: isOngoing ? Colors.white : _darkGreen,
-                      side: isOngoing ? BorderSide.none : const BorderSide(color: _darkGreen, width: 1.5),
+                      backgroundColor: buttonBgColor,
+                      foregroundColor: buttonFgColor,
+                      side: buttonBorder,
                       elevation: 0,
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(12),
@@ -1222,25 +1281,32 @@ class _DokterListScreenState extends State<DokterListScreen> {
                                 ? avatarUrl
                                 : 'https://images.unsplash.com/photo-1559839734-2b71ea197ec2?auto=format&fit=crop&q=80&w=300',
                             consultationId: id,
+                            allConsultationIds: mergedIds,
+                            scheduledDate: rawTanggal,
+                            scheduledTime: (c['jam_mulai'] ?? jam).toString(),
+                            scheduledEndTime: c['jam_selesai']?.toString(),
+                            consultationStatus: (c['status'] ?? c['status_konsultasi'])?.toString(),
                           ),
                         ),
-                      );
+                      ).then((_) {
+                        if (mounted) _fetchKonsultasiSaya();
+                      });
                     },
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
                         Icon(
-                          isOngoing ? Icons.videocam_rounded : Icons.chat_outlined,
+                          buttonIcon,
                           size: 19,
-                          color: isOngoing ? Colors.white : _darkGreen,
+                          color: buttonFgColor,
                         ),
                         const SizedBox(width: 8),
                         Text(
-                          isOngoing ? 'Masuk Konsultasi' : 'Lihat Riwayat Chat',
+                          buttonLabel,
                           style: GoogleFonts.inter(
                             fontSize: 14,
                             fontWeight: FontWeight.w700,
-                            color: isOngoing ? Colors.white : _darkGreen,
+                            color: buttonFgColor,
                           ),
                         ),
                       ],

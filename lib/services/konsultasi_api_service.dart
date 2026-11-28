@@ -320,6 +320,27 @@ class KonsultasiApiService {
 
   /// GET /konsultasi/{id}/pesan (Mengambil detail konsultasi + info dokter + pesan)
   Future<ApiResponse<Map<String, dynamic>>> getConsultationChatDetail(dynamic id) async {
+    if (!_isTest && id != null) {
+      try {
+        final results = await Future.wait([
+          SupabaseAdminService.instance.fetchConsultationScheduleInfo(id.toString()),
+          SupabaseAdminService.instance.fetchConsultationMessages(id.toString()),
+        ]);
+        final scheduleInfo = results[0] as Map<String, dynamic>?;
+        final msgs = results[1] as List<Map<String, dynamic>>;
+        if (scheduleInfo != null || msgs.isNotEmpty) {
+          return ApiResponse.success(
+            message: 'Berhasil memuat rincian chat dan jadwal konsultasi dari Supabase.',
+            data: {
+              if (scheduleInfo != null) 'konsultasi': scheduleInfo,
+              'messages': msgs,
+            },
+            statusCode: 200,
+          );
+        }
+      } catch (_) {}
+    }
+
     try {
       final response = await _client.dio.get('/konsultasi/$id/pesan');
       final raw = response.data;
@@ -693,6 +714,19 @@ class KonsultasiApiService {
 
   /// GET /pasien/konsultasi/riwayat (fallback GET /konsultasi/riwayat/pasien)
   Future<ApiResponse<List<dynamic>>> getRiwayatPasien() async {
+    if (!_isTest) {
+      try {
+        final sbData = await SupabaseAdminService.instance.fetchPasienConsultations();
+        if (sbData.isNotEmpty) {
+          return ApiResponse.success(
+            message: 'Berhasil memuat riwayat konsultasi pasien dari Supabase.',
+            data: sbData,
+            statusCode: 200,
+          );
+        }
+      } catch (_) {}
+    }
+
     try {
       dynamic response;
       try {

@@ -689,7 +689,10 @@ class ApotekApiService {
         );
       } catch (e) {
         debugPrint('⚠️ Supabase updateApotekProfileFull note: $e');
-        return ApiResponse.error(message: 'Gagal memperbarui profil: $e');
+        final cleanMsg = e.toString().replaceFirst('Exception: ', '').trim();
+        return ApiResponse.error(
+          message: cleanMsg.isNotEmpty ? cleanMsg : 'Gagal memperbarui profil.',
+        );
       }
     }
 

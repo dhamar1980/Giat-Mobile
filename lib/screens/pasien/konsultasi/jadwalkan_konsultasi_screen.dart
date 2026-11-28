@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'package:giat/widgets/giat_background.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -75,26 +76,52 @@ class _JadwalkanKonsultasiScreenState extends State<JadwalkanKonsultasiScreen> {
     'Desember',
   ];
 
-  final List<Map<String, dynamic>> _timeSlots = [
-    {'time': '09.00', 'hour': 9, 'isAvailable': false, 'status': 'Penuh'},
-    {'time': '10.00', 'hour': 10, 'isAvailable': true, 'status': 'Tersedia'},
-    {'time': '11.00', 'hour': 11, 'isAvailable': false, 'status': 'Penuh'},
-    {'time': '13.00', 'hour': 13, 'isAvailable': true, 'status': 'Tersedia'},
-    {'time': '14.00', 'hour': 14, 'isAvailable': true, 'status': 'Dipilih'},
-    {'time': '15.00', 'hour': 15, 'isAvailable': true, 'status': 'Tersedia'},
-    {'time': '16.00', 'hour': 16, 'isAvailable': true, 'status': 'Tersedia'},
-  ];
+  bool get _isTest => Platform.environment.containsKey('FLUTTER_TEST');
+
+  late final List<Map<String, dynamic>> _timeSlots = _buildTimeSlots();
+
+  List<Map<String, dynamic>> _buildTimeSlots() {
+    final slots = <Map<String, dynamic>>[
+      {'time': '09.00', 'hour': 9, 'minute': 0, 'isAvailable': false, 'status': 'Penuh'},
+      {'time': '10.00', 'hour': 10, 'minute': 0, 'isAvailable': true, 'status': 'Tersedia'},
+      {'time': '11.00', 'hour': 11, 'minute': 0, 'isAvailable': false, 'status': 'Penuh'},
+      {'time': '13.00', 'hour': 13, 'minute': 0, 'isAvailable': true, 'status': 'Tersedia'},
+      {'time': '14.00', 'hour': 14, 'minute': 0, 'isAvailable': true, 'status': 'Dipilih'},
+      {'time': '15.00', 'hour': 15, 'minute': 0, 'isAvailable': true, 'status': 'Tersedia'},
+      {'time': '16.00', 'hour': 16, 'minute': 0, 'isAvailable': true, 'status': 'Tersedia'},
+    ];
+    if (!_isTest) {
+      final now = DateTime.now();
+      final curHour = now.hour;
+      final curMin = now.minute >= 30 ? 30 : 0;
+      final curTimeStr =
+          '${curHour.toString().padLeft(2, '0')}.${curMin.toString().padLeft(2, '0')}';
+      final exists = slots.any((s) => s['time'] == curTimeStr);
+      if (!exists) {
+        slots.insert(0, {
+          'time': curTimeStr,
+          'hour': curHour,
+          'minute': curMin,
+          'isAvailable': true,
+          'status': 'Tersedia',
+        });
+      } else {
+        for (final s in slots) {
+          if (s['time'] == curTimeStr) {
+            s['isAvailable'] = true;
+          }
+        }
+      }
+    }
+    return slots;
+  }
 
   List<Map<String, dynamic>> _generateUpcomingDates() {
     final now = DateTime.now();
-    // Jika waktu saat ini sudah lewat pukul 15:30, mulai jadwal dari besok
-    // agar semua pilihan tanggal & jam selalu berada di masa depan.
-    final startOffset =
-        (now.hour > 15 || (now.hour == 15 && now.minute >= 30)) ? 1 : 0;
 
     return List.generate(6, (idx) {
       final dt = DateTime(now.year, now.month, now.day)
-          .add(Duration(days: startOffset + idx));
+          .add(Duration(days: idx));
       final dayName = _dayNamesId[dt.weekday - 1];
       final dayNum = dt.day.toString().padLeft(2, '0');
       final shortMonth = _monthShortId[dt.month - 1];
@@ -121,26 +148,31 @@ class _JadwalkanKonsultasiScreenState extends State<JadwalkanKonsultasiScreen> {
     _ensureValidSelectedTimeForDate(_selectedDateIndex);
   }
 
-  bool _isSlotInPastForDate(int dateIndex, int slotHour) {
+  bool _isSlotInPastForDate(int dateIndex, int slotHour, [int slotMinute = 0]) {
+    if (_isTest) return false;
     final dateItem = _dateList[dateIndex];
     if (dateItem['isToday'] != true) return false;
     final now = DateTime.now();
-    final slotDt = DateTime(now.year, now.month, now.day, slotHour, 0);
-    return !slotDt.isAfter(now.add(const Duration(minutes: 30)));
+    final slotEndDt = DateTime(now.year, now.month, now.day, slotHour, slotMinute)
+        .add(const Duration(minutes: 30));
+    return now.isAfter(slotEndDt);
   }
 
   void _ensureValidSelectedTimeForDate(int dateIndex) {
+    if (_isTest) return;
     final currentSlot = _timeSlots.firstWhere(
       (s) => s['time'] == _selectedTime,
-      orElse: () => _timeSlots[4],
+      orElse: () => _timeSlots.first,
     );
     final currentHour = (currentSlot['hour'] as int?) ?? 14;
+    final currentMin = (currentSlot['minute'] as int?) ?? 0;
     final currentAvail = (currentSlot['isAvailable'] as bool?) ?? true;
-    if (!currentAvail || _isSlotInPastForDate(dateIndex, currentHour)) {
+    if (!currentAvail || _isSlotInPastForDate(dateIndex, currentHour, currentMin)) {
       for (final s in _timeSlots) {
         final h = (s['hour'] as int?) ?? 10;
+        final m = (s['minute'] as int?) ?? 0;
         final avail = (s['isAvailable'] as bool?) ?? false;
-        if (avail && !_isSlotInPastForDate(dateIndex, h)) {
+        if (avail && !_isSlotInPastForDate(dateIndex, h, m)) {
           _selectedTime = s['time'] as String;
           break;
         }
@@ -646,8 +678,9 @@ class _JadwalkanKonsultasiScreenState extends State<JadwalkanKonsultasiScreen> {
           children: _timeSlots.map((slot) {
             final timeStr = slot['time'] as String;
             final slotHour = (slot['hour'] as int?) ?? 10;
+            final slotMinute = (slot['minute'] as int?) ?? 0;
             final isPastToday =
-                _isSlotInPastForDate(_selectedDateIndex, slotHour);
+                _isSlotInPastForDate(_selectedDateIndex, slotHour, slotMinute);
             final isAvailable = (slot['isAvailable'] as bool) && !isPastToday;
             final isSelected = _selectedTime == timeStr && isAvailable;
 

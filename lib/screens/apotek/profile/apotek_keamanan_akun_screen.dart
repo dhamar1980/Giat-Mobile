@@ -140,6 +140,23 @@ class _ApotekKeamananAkunScreenState extends State<ApotekKeamananAkunScreen> {
     if (!mounted) return;
     setState(() => _isUpdatingPassword = false);
 
+    if (!res.success) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            res.message.isNotEmpty
+                ? res.message
+                : 'Gagal memperbarui kata sandi. Periksa kata sandi saat ini.',
+            style: GoogleFonts.inter(fontWeight: FontWeight.w600),
+          ),
+          backgroundColor: const Color(0xFFDC2626),
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+        ),
+      );
+      return;
+    }
+
     _currentPassCtrl.clear();
     _newPassCtrl.clear();
     _confirmPassCtrl.clear();
@@ -147,7 +164,7 @@ class _ApotekKeamananAkunScreenState extends State<ApotekKeamananAkunScreen> {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          res.success && res.message.isNotEmpty
+          res.message.isNotEmpty
               ? res.message
               : 'Kata sandi akun apotek berhasil diperbarui!',
           style: GoogleFonts.inter(fontWeight: FontWeight.w600),

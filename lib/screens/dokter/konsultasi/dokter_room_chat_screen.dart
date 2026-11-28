@@ -42,11 +42,21 @@ class _ChatMessage {
 class DokterRoomChatScreen extends StatefulWidget {
   final DokterPatient patient;
   final String? consultationId;
+  final List<String>? allConsultationIds;
+  final String? scheduledDate;
+  final String? scheduledTime;
+  final String? scheduledEndTime;
+  final String? consultationStatus;
 
   const DokterRoomChatScreen({
     super.key,
     required this.patient,
     this.consultationId,
+    this.allConsultationIds,
+    this.scheduledDate,
+    this.scheduledTime,
+    this.scheduledEndTime,
+    this.consultationStatus,
   });
 
   @override
@@ -69,6 +79,7 @@ class _DokterRoomChatScreenState extends State<DokterRoomChatScreen> {
   StreamSubscription? _typingSub;
   StreamSubscription? _callSub;
   Timer? _typingDebounce;
+  Timer? _scheduleWatchTimer;
 
   bool _isPatientTyping = false;
   bool _isIncomingCallModalShowing = false;
@@ -77,7 +88,34 @@ class _DokterRoomChatScreenState extends State<DokterRoomChatScreen> {
   late String _activeConsultationId;
   String get _consultationId => _activeConsultationId;
 
+  List<String> _allConsultationIds = [];
+  String? _scheduledDate;
+  String? _scheduledTime;
+  String? _scheduledEndTime;
+  String? _consultationStatus;
+
   late List<_ChatMessage> _messages;
+
+  ConsultationScheduleEvaluation get _scheduleEvaluation {
+    final hasScheduleData = (_scheduledDate != null && _scheduledDate!.trim().isNotEmpty) ||
+        (_scheduledTime != null && _scheduledTime!.trim().isNotEmpty) ||
+        (_consultationStatus != null && _consultationStatus!.trim().isNotEmpty);
+    if (!hasScheduleData) {
+      return const ConsultationScheduleEvaluation(
+        phase: ConsultationSchedulePhase.active,
+        formattedDate: 'Jadwal Aktif',
+        formattedTimeRange: 'Sesi Aktif',
+      );
+    }
+    return TimeUtils.evaluateConsultationSchedule(
+      tanggalKonsultasi: _scheduledDate,
+      jamMulai: _scheduledTime,
+      jamSelesai: _scheduledEndTime,
+      status: _consultationStatus,
+    );
+  }
+
+  bool get _isChatLocked => _scheduleEvaluation.isChatLocked;
 
   bool _isSystemNotification(
     String rawText, {
@@ -152,7 +190,19 @@ class _DokterRoomChatScreenState extends State<DokterRoomChatScreen> {
   void initState() {
     super.initState();
     _activeConsultationId = widget.consultationId ?? widget.patient.id;
+    _allConsultationIds = [
+      if (_activeConsultationId.isNotEmpty) _activeConsultationId,
+      ...?widget.allConsultationIds?.where((id) => id.trim().isNotEmpty),
+    ].toSet().toList();
+    _scheduledDate = widget.scheduledDate;
+    _scheduledTime = widget.scheduledTime;
+    _scheduledEndTime = widget.scheduledEndTime;
+    _consultationStatus = widget.consultationStatus;
     _messages = [];
+
+    _scheduleWatchTimer = Timer.periodic(const Duration(seconds: 15), (_) {
+      if (mounted) setState(() {});
+    });
 
     _initSessionAndListeners();
   }
@@ -165,6 +215,39 @@ class _DokterRoomChatScreenState extends State<DokterRoomChatScreen> {
 
   Future<void> _loadMessages() async {
     try {
+      // 0. Sinkronkan informasi jadwal & kumpulan ID konsultasi pasangan dokter-pasien dari Supabase
+      try {
+        final schedInfo = await SupabaseAdminService.instance.fetchConsultationScheduleInfo(_consultationId);
+        if (schedInfo != null && mounted) {
+          final tgl = schedInfo['tanggal_konsultasi']?.toString();
+          final jm = schedInfo['jam_mulai']?.toString();
+          final js = schedInfo['jam_selesai']?.toString();
+          final st = (schedInfo['status'] ?? schedInfo['status_konsultasi'])?.toString();
+          final rawAllIds = (schedInfo['all_consultation_ids'] ?? '').toString();
+          if (tgl != null && tgl.trim().isNotEmpty && (_scheduledDate == null || _scheduledDate!.isEmpty)) {
+            _scheduledDate = tgl;
+          }
+          if (jm != null && jm.trim().isNotEmpty && (_scheduledTime == null || _scheduledTime!.isEmpty)) {
+            _scheduledTime = jm;
+          }
+          if (js != null && js.trim().isNotEmpty && (_scheduledEndTime == null || _scheduledEndTime!.isEmpty)) {
+            _scheduledEndTime = js;
+          }
+          if (st != null && st.trim().isNotEmpty) {
+            _consultationStatus = st;
+          }
+          if (rawAllIds.isNotEmpty) {
+            for (final part in rawAllIds.split(',')) {
+              final p = part.trim();
+              if (p.isNotEmpty && !_allConsultationIds.contains(p)) {
+                _allConsultationIds.add(p);
+              }
+            }
+          }
+          setState(() {});
+        }
+      } catch (_) {}
+
       // 1. Tandai pesan dari pasien sebagai telah dibaca oleh dokter di Supabase
       try {
         final myId = _currentUser?.id?.toString();
@@ -223,7 +306,17 @@ class _DokterRoomChatScreenState extends State<DokterRoomChatScreen> {
         }
       }
 
-      final fbMessages = await _firebaseService.fetchMessagesDirectly(_consultationId);
+      final idsToFetch = <String>{
+        ..._allConsultationIds.where((id) => id.trim().isNotEmpty),
+        _consultationId,
+      }.toList();
+      final List<ChatMessage> fbMessages = [];
+      for (final cId in idsToFetch) {
+        final msgs = await _firebaseService.fetchMessagesDirectly(cId);
+        fbMessages.addAll(msgs);
+      }
+      fbMessages.sort((a, b) => a.createdAt.compareTo(b.createdAt));
+
       for (var fbMsg in fbMessages) {
         if (_isAutoGeneratedChat(
           fbMsg.pesan,
@@ -451,6 +544,7 @@ class _DokterRoomChatScreenState extends State<DokterRoomChatScreen> {
 
   @override
   void dispose() {
+    _scheduleWatchTimer?.cancel();
     _msgSub?.cancel();
     _typingSub?.cancel();
     _callSub?.cancel();
@@ -462,6 +556,7 @@ class _DokterRoomChatScreenState extends State<DokterRoomChatScreen> {
   }
 
   void _onTextChanged(String text) {
+    if (_isChatLocked) return;
     _apiService.sendTypingStatus(_consultationId, true);
     _firebaseService.updateTypingStatus(_consultationId, 'dokter', true);
 
@@ -473,6 +568,7 @@ class _DokterRoomChatScreenState extends State<DokterRoomChatScreen> {
   }
 
   void _sendMessage() async {
+    if (_isChatLocked) return;
     final text = _textCtrl.text.trim();
     if (text.isEmpty) return;
     _textCtrl.clear();
@@ -534,6 +630,16 @@ class _DokterRoomChatScreenState extends State<DokterRoomChatScreen> {
   }
 
   Future<void> _startOutgoingCall() async {
+    if (_isChatLocked) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(_scheduleEvaluation.lockBannerSubtitle),
+          backgroundColor: const Color(0xFFD97706),
+          duration: const Duration(seconds: 3),
+        ),
+      );
+      return;
+    }
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text('Menghubungi ${widget.patient.name} untuk video call...'),
@@ -658,11 +764,7 @@ class _DokterRoomChatScreenState extends State<DokterRoomChatScreen> {
   void _scrollToBottom() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_scrollCtrl.hasClients) {
-        _scrollCtrl.animateTo(
-          _scrollCtrl.position.maxScrollExtent + 80,
-          duration: const Duration(milliseconds: 300),
-          curve: Curves.easeOut,
-        );
+        _scrollCtrl.jumpTo(0.0);
       }
     });
   }
@@ -728,6 +830,49 @@ class _DokterRoomChatScreenState extends State<DokterRoomChatScreen> {
   @override
   Widget build(BuildContext context) {
     final p = widget.patient;
+    final List<Widget> chronologicalItems = [
+      // "Hari Ini" Date Badge (Sesuai Desain Room Chat Pasien)
+      Center(
+        child: Container(
+          margin: const EdgeInsets.only(bottom: 16),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 5),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: const Color(0xFF1E293B), width: 1.2),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.04),
+                blurRadius: 4,
+                offset: const Offset(0, 2),
+              ),
+            ],
+          ),
+          child: Text(
+            'Hari Ini',
+            style: GoogleFonts.inter(
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              color: const Color(0xFF0F172A),
+            ),
+          ),
+        ),
+      ),
+
+      // Messages
+      ..._messages.map((msg) {
+        if (msg.sender == 'system') {
+          return _buildSystemNotificationCard(msg);
+        }
+        if (msg.sender == 'prescription') {
+          return _buildPrescriptionMessageCard(msg);
+        }
+        final isDoctor = msg.sender == 'doctor';
+        return isDoctor
+            ? _buildDoctorMessageBubble(msg)
+            : _buildPatientMessageBubble(msg, p.initials);
+      }),
+    ];
 
     return Scaffold(
       backgroundColor: const Color(0xFFF7F9FF),
@@ -746,56 +891,18 @@ class _DokterRoomChatScreenState extends State<DokterRoomChatScreen> {
                 // ── Custom Header / App Bar ──
                 _buildHeaderBar(p),
 
-
-                // ── Message List ──
+                // ── Message List (Langsung menampilkan chat terbaru di bawah tanpa scroll dari atas) ──
                 Expanded(
-                  child: ListView(
-                    controller: _scrollCtrl,
-                    physics: const BouncingScrollPhysics(),
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                    children: [
-                      // "Hari Ini" Date Badge (Sesuai Desain Room Chat Pasien)
-                      Center(
-                        child: Container(
-                          margin: const EdgeInsets.only(bottom: 16),
-                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 5),
-                          decoration: BoxDecoration(
-                            color: Colors.white,
-                            borderRadius: BorderRadius.circular(20),
-                            border: Border.all(color: const Color(0xFF1E293B), width: 1.2),
-                            boxShadow: [
-                              BoxShadow(
-                                color: Colors.black.withValues(alpha: 0.04),
-                                blurRadius: 4,
-                                offset: const Offset(0, 2),
-                              ),
-                            ],
-                          ),
-                          child: Text(
-                            'Hari Ini',
-                            style: GoogleFonts.inter(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w700,
-                              color: const Color(0xFF0F172A),
-                            ),
-                          ),
-                        ),
-                      ),
-
-                      // Messages
-                      ..._messages.map((msg) {
-                        if (msg.sender == 'system') {
-                          return _buildSystemNotificationCard(msg);
-                        }
-                        if (msg.sender == 'prescription') {
-                          return _buildPrescriptionMessageCard(msg);
-                        }
-                        final isDoctor = msg.sender == 'doctor';
-                        return isDoctor
-                            ? _buildDoctorMessageBubble(msg)
-                            : _buildPatientMessageBubble(msg, p.initials);
-                      }),
-                    ],
+                  child: Align(
+                    alignment: Alignment.topCenter,
+                    child: ListView(
+                      controller: _scrollCtrl,
+                      reverse: true,
+                      shrinkWrap: true,
+                      physics: const BouncingScrollPhysics(),
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                      children: chronologicalItems.reversed.toList(),
+                    ),
                   ),
                 ),
 
@@ -1458,9 +1565,70 @@ class _DokterRoomChatScreenState extends State<DokterRoomChatScreen> {
   }
 
   // ───────────────────────────────────────────────────────────────────────────
-  // BOTTOM INPUT BAR (Identik dengan Room Chat Pasien)
+  // BOTTOM INPUT BAR (Dengan Kunci Jadwal Otomatis di Luar Hari & Jam Konsultasi)
   // ───────────────────────────────────────────────────────────────────────────
   Widget _buildInputBar() {
+    final eval = _scheduleEvaluation;
+    if (eval.isChatLocked) {
+      final isWaiting = eval.isWaiting;
+      return Container(
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        decoration: BoxDecoration(
+          color: isWaiting ? const Color(0xFFFFFBEB) : const Color(0xFFF8FAFC),
+          border: Border(
+            top: BorderSide(
+              color: isWaiting ? const Color(0xFFFDE68A) : const Color(0xFFE2E8F0),
+              width: 1.2,
+            ),
+          ),
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 38,
+              height: 38,
+              decoration: BoxDecoration(
+                color: isWaiting ? const Color(0xFFFEF3C7) : const Color(0xFFE2E8F0),
+                shape: BoxShape.circle,
+              ),
+              child: Icon(
+                isWaiting ? Icons.schedule_rounded : Icons.lock_outline_rounded,
+                size: 20,
+                color: isWaiting ? const Color(0xFFD97706) : const Color(0xFF475569),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    eval.lockBannerTitle,
+                    style: GoogleFonts.inter(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: isWaiting ? const Color(0xFF92400E) : const Color(0xFF1E293B),
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    eval.lockBannerSubtitle,
+                    style: GoogleFonts.inter(
+                      fontSize: 11.5,
+                      color: isWaiting ? const Color(0xFFB45309) : const Color(0xFF64748B),
+                      height: 1.35,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       decoration: BoxDecoration(

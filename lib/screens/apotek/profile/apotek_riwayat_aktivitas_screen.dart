@@ -441,9 +441,75 @@ class _ApotekRiwayatAktivitasScreenState
                         padding: const EdgeInsets.symmetric(vertical: 12),
                       ),
                       onPressed: () {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text('Mencetak struk transaksi...'),
+                        showDialog(
+                          context: ctx,
+                          builder: (dCtx) => AlertDialog(
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(20),
+                            ),
+                            title: Row(
+                              children: [
+                                const Icon(Icons.receipt_long_rounded, color: _darkGreen),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    'Struk Transaksi Apotek',
+                                    style: GoogleFonts.inter(
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            content: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                _buildRow('No. Pesanan', noPesanan, isBold: true),
+                                const Divider(height: 14),
+                                _buildRow('Pasien', namaPasien),
+                                const Divider(height: 14),
+                                _buildRow('Waktu', act.timeText),
+                                const Divider(height: 14),
+                                _buildRow('Total Lunas', _formatRp(totalBayar), isBold: true),
+                              ],
+                            ),
+                            actions: [
+                              TextButton(
+                                onPressed: () => Navigator.pop(dCtx),
+                                child: Text(
+                                  'Tutup',
+                                  style: GoogleFonts.inter(
+                                    color: const Color(0xFF64748B),
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                              ElevatedButton.icon(
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: _buttonDarkGreen,
+                                  foregroundColor: Colors.white,
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                ),
+                                onPressed: () {
+                                  Navigator.pop(dCtx);
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text('Struk $noPesanan berhasil disimpan & dikirim ke printer.'),
+                                      backgroundColor: _darkGreen,
+                                    ),
+                                  );
+                                },
+                                icon: const Icon(Icons.print_rounded, size: 16),
+                                label: Text(
+                                  'Cetak Sekarang',
+                                  style: GoogleFonts.inter(fontWeight: FontWeight.w700),
+                                ),
+                              ),
+                            ],
                           ),
                         );
                       },
@@ -466,9 +532,58 @@ class _ApotekRiwayatAktivitasScreenState
                         padding: const EdgeInsets.symmetric(vertical: 12),
                       ),
                       onPressed: () {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text('Membuka pelacakan kurir GIAT...'),
+                        showDialog(
+                          context: ctx,
+                          builder: (dCtx) => AlertDialog(
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(20),
+                            ),
+                            title: Row(
+                              children: [
+                                const Icon(Icons.local_shipping_rounded, color: _darkGreen),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    'Status Pengantaran Kurir',
+                                    style: GoogleFonts.inter(
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            content: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                _buildRow('No. Pesanan', noPesanan, isBold: true),
+                                const Divider(height: 14),
+                                _buildRow('Penerima', namaPasien),
+                                const Divider(height: 14),
+                                _buildRow('Tujuan', alamatPasien),
+                                const Divider(height: 14),
+                                _buildRow('Kurir Farmasi', 'Kurir Mitra GIAT Express', isBold: true),
+                                const Divider(height: 14),
+                                _buildRow('Status', act.title, isBold: true),
+                              ],
+                            ),
+                            actions: [
+                              ElevatedButton(
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: _buttonDarkGreen,
+                                  foregroundColor: Colors.white,
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                ),
+                                onPressed: () => Navigator.pop(dCtx),
+                                child: Text(
+                                  'Tutup',
+                                  style: GoogleFonts.inter(fontWeight: FontWeight.w700),
+                                ),
+                              ),
+                            ],
                           ),
                         );
                       },

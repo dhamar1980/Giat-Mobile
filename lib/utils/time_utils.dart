@@ -594,4 +594,278 @@ class TimeUtils {
 
     return stripped.isNotEmpty ? stripped : null;
   }
+
+  /// Mengevaluasi apakah jadwal konsultasi saat ini:
+  /// - Belum masuk hari & jam jadwal (`ConsultationSchedulePhase.waiting` -> tombol `Menunggu Jadwal`, chat terkunci)
+  /// - Sedang berada di hari & jam jadwal (`ConsultationSchedulePhase.active` -> tombol `Masuk Konsultasi` / `Mulai Chat`, chat terbuka)
+  /// - Sudah lewat hari & jam jadwal atau selesai (`ConsultationSchedulePhase.completed` -> tombol `Lihat Riwayat`, chat terkunci)
+  static ConsultationScheduleEvaluation evaluateConsultationSchedule({
+    dynamic tanggalKonsultasi,
+    dynamic jamMulai,
+    dynamic jamSelesai,
+    dynamic status,
+    int defaultDurationMinutes = 30,
+    DateTime? referenceNow,
+  }) {
+    final now = referenceNow ?? DateTime.now();
+    final statusStr = (status ?? '').toString().trim().toLowerCase();
+
+    final isExplicitlyFinished = statusStr == 'selesai' ||
+        statusStr == 'completed' ||
+        statusStr == 'dibatalkan' ||
+        statusStr == 'cancelled' ||
+        statusStr == 'batal';
+
+    // 1. Parse Tanggal (Hari, Bulan, Tahun)
+    DateTime? parsedDate;
+    final rawDateStr = (tanggalKonsultasi ?? '').toString().trim();
+    if (rawDateStr.isNotEmpty && rawDateStr != 'null') {
+      final lowerDate = rawDateStr.toLowerCase();
+      if (lowerDate.contains('hari ini')) {
+        parsedDate = DateTime(now.year, now.month, now.day);
+      } else if (lowerDate.contains('besok')) {
+        final tmr = now.add(const Duration(days: 1));
+        parsedDate = DateTime(tmr.year, tmr.month, tmr.day);
+      } else {
+        final isoMatch = RegExp(r'(\d{4})-(\d{1,2})-(\d{1,2})').firstMatch(rawDateStr);
+        if (isoMatch != null) {
+          final y = int.tryParse(isoMatch.group(1)!);
+          final m = int.tryParse(isoMatch.group(2)!);
+          final d = int.tryParse(isoMatch.group(3)!);
+          if (y != null && m != null && d != null) {
+            parsedDate = DateTime(y, m, d);
+          }
+        }
+        if (parsedDate == null) {
+          // Bersihkan nama hari di depan, misal "Kamis, 20 September 2026" -> "20 September 2026"
+          // atau "19 - 09 - 2026" -> "19-09-2026"
+          var cleanedDate = rawDateStr.replaceFirst(
+            RegExp(r'^(senin|selasa|rabu|kamis|jumat|sabtu|minggu)\s*,\s*', caseSensitive: false),
+            '',
+          );
+          cleanedDate = cleanedDate.replaceAll(RegExp(r'\s*-\s*'), '-').trim();
+          parsedDate = parseBirthDate(cleanedDate);
+        }
+      }
+    }
+
+    // 2. Parse Jam Mulai & Jam Selesai
+    int? startHour;
+    int? startMin;
+    int? endHour;
+    int? endMin;
+
+    final rawJamMulaiStr = (jamMulai ?? '').toString().trim();
+    final rawJamSelesaiStr = (jamSelesai ?? '').toString().trim();
+
+    // Cek apabila jamMulai sudah memuat rentang seperti "14.00 – 14.30 WIB"
+    final rangeMatch = RegExp(r'(\d{1,2})[:.](\d{2})\s*[-–]\s*(\d{1,2})[:.](\d{2})')
+        .firstMatch(rawJamMulaiStr.isNotEmpty ? rawJamMulaiStr : rawDateStr);
+    if (rangeMatch != null) {
+      startHour = int.tryParse(rangeMatch.group(1)!);
+      startMin = int.tryParse(rangeMatch.group(2)!);
+      endHour = int.tryParse(rangeMatch.group(3)!);
+      endMin = int.tryParse(rangeMatch.group(4)!);
+    } else {
+      // Parse jamMulai tunggal
+      if (rawJamMulaiStr.isNotEmpty && rawJamMulaiStr != 'null') {
+        final cleanedStart = cleanTimeString(rawJamMulaiStr) ?? rawJamMulaiStr;
+        final mStart = RegExp(r'(\d{1,2})[:.](\d{2})').firstMatch(cleanedStart);
+        if (mStart != null) {
+          startHour = int.tryParse(mStart.group(1)!);
+          startMin = int.tryParse(mStart.group(2)!);
+        }
+      }
+
+      // Jika jamMulai kosong, cek apakah rawDateStr mengandung jam (misal "2026-11-29 14:00:00" atau "Hari ini, 15:30 WIB")
+      if (startHour == null && rawDateStr.isNotEmpty) {
+        final dtTimeMatch = RegExp(r'(?:[T\s]|,\s*)(\d{1,2})[:.](\d{2})(?::(\d{2}))?').firstMatch(rawDateStr);
+        if (dtTimeMatch != null) {
+          final h = int.tryParse(dtTimeMatch.group(1)!) ?? 0;
+          final m = int.tryParse(dtTimeMatch.group(2)!) ?? 0;
+          // Abaikan 00:00:00 murni dari konversi kolom DATE ke timestamp kecuali memang tertulis WIB/WITA/WIT
+          if (h != 0 || m != 0 || rawDateStr.toUpperCase().contains('WI')) {
+            startHour = h;
+            startMin = m;
+          }
+        }
+      }
+
+      // Parse jamSelesai jika ada
+      if (rawJamSelesaiStr.isNotEmpty && rawJamSelesaiStr != 'null') {
+        final cleanedEnd = cleanTimeString(rawJamSelesaiStr) ?? rawJamSelesaiStr;
+        final mEnd = RegExp(r'(\d{1,2})[:.](\d{2})').firstMatch(cleanedEnd);
+        if (mEnd != null) {
+          endHour = int.tryParse(mEnd.group(1)!);
+          endMin = int.tryParse(mEnd.group(2)!);
+        }
+      }
+    }
+
+    DateTime? startDateTime;
+    DateTime? endDateTime;
+
+    if (parsedDate != null && startHour != null && startMin != null) {
+      startDateTime = DateTime(
+        parsedDate.year,
+        parsedDate.month,
+        parsedDate.day,
+        startHour.clamp(0, 23),
+        startMin.clamp(0, 59),
+      );
+      if (endHour != null && endMin != null) {
+        final candidateEnd = DateTime(
+          parsedDate.year,
+          parsedDate.month,
+          parsedDate.day,
+          endHour.clamp(0, 23),
+          endMin.clamp(0, 59),
+        );
+        if (candidateEnd.isAfter(startDateTime)) {
+          endDateTime = candidateEnd;
+        }
+      }
+      endDateTime ??= startDateTime.add(Duration(minutes: defaultDurationMinutes));
+    } else if (parsedDate != null) {
+      // Hanya ada tanggal tanpa jam spesifik: berlaku sepanjang tanggal tersebut
+      startDateTime = DateTime(parsedDate.year, parsedDate.month, parsedDate.day, 0, 0);
+      endDateTime = DateTime(parsedDate.year, parsedDate.month, parsedDate.day, 23, 59, 59);
+    }
+
+    // Format tampilan tanggal & jam
+    final String formattedDate = parsedDate != null
+        ? '${indonesianDays[parsedDate.weekday - 1]}, ${parsedDate.day.toString().padLeft(2, '0')} ${indonesianMonths[parsedDate.month - 1]} ${parsedDate.year}'
+        : (rawDateStr.isNotEmpty ? rawDateStr : 'Jadwal Konsultasi');
+
+    String formattedTimeRange;
+    if (startDateTime != null && endDateTime != null && startHour != null) {
+      final sh = startDateTime.hour.toString().padLeft(2, '0');
+      final sm = startDateTime.minute.toString().padLeft(2, '0');
+      final eh = endDateTime.hour.toString().padLeft(2, '0');
+      final em = endDateTime.minute.toString().padLeft(2, '0');
+      formattedTimeRange = '$sh:$sm – $eh:$em ${getTimeZoneName()}';
+    } else if (rawJamMulaiStr.isNotEmpty && rawJamMulaiStr != 'null') {
+      formattedTimeRange = replaceTimezoneSuffix(rawJamMulaiStr);
+    } else {
+      formattedTimeRange = 'Jadwal Medis';
+    }
+
+    // 3. Tentukan fase jadwal
+    ConsultationSchedulePhase phase;
+    if (isExplicitlyFinished) {
+      phase = ConsultationSchedulePhase.completed;
+    } else if (startDateTime != null && endDateTime != null) {
+      if (now.isBefore(startDateTime)) {
+        phase = ConsultationSchedulePhase.waiting;
+      } else if (now.isAfter(endDateTime)) {
+        phase = ConsultationSchedulePhase.completed;
+      } else {
+        phase = ConsultationSchedulePhase.active;
+      }
+    } else {
+      // Fallback jika data tanggal tidak tersedia (misalnya data mock murni)
+      if (statusStr == 'terjadwal' ||
+          statusStr == 'scheduled' ||
+          statusStr == 'menunggu' ||
+          statusStr == 'pending') {
+        phase = ConsultationSchedulePhase.waiting;
+      } else {
+        phase = ConsultationSchedulePhase.active;
+      }
+    }
+
+    return ConsultationScheduleEvaluation(
+      phase: phase,
+      startDateTime: startDateTime,
+      endDateTime: endDateTime,
+      formattedDate: formattedDate,
+      formattedTimeRange: formattedTimeRange,
+    );
+  }
+}
+
+/// Fase jadwal konsultasi berdasarkan hari dan jam yang dibooking pasien
+enum ConsultationSchedulePhase {
+  /// Belum masuk jadwal (hari/jam belum tiba) -> Tombol: "Menunggu Jadwal", Chat Terkunci
+  waiting,
+
+  /// Sedang sesuai hari dan jam jadwal -> Tombol: "Masuk Konsultasi" / "Mulai Chat", Chat Terbuka
+  active,
+
+  /// Sudah selesai jadwalnya -> Tombol: "Lihat Riwayat", Chat Terkunci
+  completed,
+}
+
+class ConsultationScheduleEvaluation {
+  final ConsultationSchedulePhase phase;
+  final DateTime? startDateTime;
+  final DateTime? endDateTime;
+  final String formattedDate;
+  final String formattedTimeRange;
+
+  const ConsultationScheduleEvaluation({
+    required this.phase,
+    this.startDateTime,
+    this.endDateTime,
+    required this.formattedDate,
+    required this.formattedTimeRange,
+  });
+
+  bool get isWaiting => phase == ConsultationSchedulePhase.waiting;
+  bool get isActive => phase == ConsultationSchedulePhase.active;
+  bool get isCompleted => phase == ConsultationSchedulePhase.completed;
+  bool get isChatLocked => phase != ConsultationSchedulePhase.active;
+
+  String get pasienButtonLabel {
+    switch (phase) {
+      case ConsultationSchedulePhase.waiting:
+        return 'Menunggu Jadwal';
+      case ConsultationSchedulePhase.active:
+        return 'Masuk Konsultasi';
+      case ConsultationSchedulePhase.completed:
+        return 'Lihat Riwayat';
+    }
+  }
+
+  String get dokterButtonLabel {
+    switch (phase) {
+      case ConsultationSchedulePhase.waiting:
+        return 'Menunggu Jadwal';
+      case ConsultationSchedulePhase.active:
+        return 'Mulai Chat';
+      case ConsultationSchedulePhase.completed:
+        return 'Lihat Riwayat';
+    }
+  }
+
+  String get statusBadgeLabel {
+    switch (phase) {
+      case ConsultationSchedulePhase.waiting:
+        return 'Menunggu Jadwal';
+      case ConsultationSchedulePhase.active:
+        return 'Aktif';
+      case ConsultationSchedulePhase.completed:
+        return 'Selesai';
+    }
+  }
+
+  String get lockBannerTitle {
+    if (isWaiting) {
+      return 'Chat Terkunci • Menunggu Jadwal Konsultasi';
+    }
+    if (isCompleted) {
+      return 'Chat Terkunci • Sesi Konsultasi Telah Selesai';
+    }
+    return '';
+  }
+
+  String get lockBannerSubtitle {
+    if (isWaiting) {
+      return 'Chat hanya dapat dilakukan sesuai jadwal: $formattedDate pukul $formattedTimeRange.';
+    }
+    if (isCompleted) {
+      return 'Waktu konsultasi ($formattedDate • $formattedTimeRange) telah berakhir. Anda hanya dapat melihat riwayat percakapan.';
+    }
+    return '';
+  }
 }

@@ -8,6 +8,7 @@ import 'konsultasi_chat_screen.dart';
 import 'pembayaran_berhasil_konsultasi_screen.dart';
 import '../../../constants/api_constants.dart';
 import '../../../services/konsultasi_api_service.dart';
+import '../../../services/supabase_admin_service.dart';
 import '../../../utils/time_utils.dart';
 import '../../../widgets/app_top_action_pill.dart';
 
@@ -1042,6 +1043,13 @@ class _MenungguPembayaranVaScreenState extends State<MenungguPembayaranVaScreen>
                         MidtransPaymentWebViewPage.isStatusLunas(data);
 
                     if (isLunas) {
+                      await SupabaseAdminService.instance.syncBookedConsultationSchedule(
+                        consultationId: konsultasiId,
+                        selectedIsoDate: widget.doctor['selected_iso_date']?.toString(),
+                        selectedDateText: widget.selectedDate,
+                        selectedTimeText: widget.selectedTime,
+                        markPaid: true,
+                      );
                       if (!context.mounted) return;
                       final docName =
                           widget.doctor['name']?.toString() ?? 'Dokter GIAT';
@@ -1070,6 +1078,8 @@ class _MenungguPembayaranVaScreenState extends State<MenungguPembayaranVaScreen>
                             doctorName: docName,
                             specialty: docSpec,
                             avatarUrl: docAvatar,
+                            scheduledDate: widget.doctor['selected_iso_date']?.toString() ?? widget.selectedDate,
+                            scheduledTime: widget.selectedTime,
                           ),
                         ),
                       );

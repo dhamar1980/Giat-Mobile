@@ -496,7 +496,7 @@ class _ApotekTopActionPillState extends State<ApotekTopActionPill> {
                       builder: (_) => ApotekProfileScreen(
                         apotekerName: widget.apotekerName ??
                             ApotekProfileState.instance.apotekerName,
-                        onLogout: () => Navigator.of(context).pop(),
+                        showBackButton: true,
                       ),
                     ),
                   );

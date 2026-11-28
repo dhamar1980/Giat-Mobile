@@ -146,7 +146,12 @@ class _ApotekDetailResepScreenState extends State<ApotekDetailResepScreen> {
 
                             // Action Pill (Bell & Profile)
                             ApotekTopActionPill(
-                              onProfileTap: widget.onOpenProfile,
+                              onProfileTap: widget.onOpenProfile != null
+                                  ? () {
+                                      Navigator.of(context).pop();
+                                      widget.onOpenProfile!();
+                                    }
+                                  : null,
                             ),
                           ],
                         ),

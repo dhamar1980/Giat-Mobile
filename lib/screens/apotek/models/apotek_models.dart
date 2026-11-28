@@ -1308,6 +1308,22 @@ class ApotekProfileState extends ChangeNotifier {
   String get avatarPath => _avatarPath;
   String get avatarType => _avatarType;
 
+  void reset() {
+    _apotekerName = '';
+    _apotekName = '';
+    _sipaNumber = '19910412/SIPA-35.09/2024';
+    _siaNumber = 'SIA-3509/JBR/440/2024';
+    _jamOperasionalRingkas = '08.00 - 22.00 WIB';
+    _areaLayananRingkas = 'Kabupaten & Kota Jember (Sumbersari, Kaliwates, Patrang)';
+    _apotekAddress = 'Jl. Gajah Mada No. 175, Kaliwates, Kabupaten Jember, Jawa Timur 68131';
+    _latitude = -8.1747;
+    _longitude = 113.6882;
+    _isServiceActive = true;
+    _avatarType = 'default';
+    _avatarPath = '';
+    notifyListeners();
+  }
+
   void updateAvatar(String pathOrUrl, {String? type}) {
     _avatarPath = pathOrUrl;
     if (type != null) {
