@@ -24,11 +24,13 @@ import '../../../widgets/app_top_action_pill.dart';
 class DokterListScreen extends StatefulWidget {
   final String userName;
   final bool isEmbedded;
+  final List<Map<String, dynamic>>? initialConsultations;
 
   const DokterListScreen({
     super.key,
     this.userName = 'Pasien',
     this.isEmbedded = false,
+    this.initialConsultations,
   });
 
   @override
@@ -214,9 +216,18 @@ class _DokterListScreenState extends State<DokterListScreen> {
   @override
   void initState() {
     super.initState();
-    _fetchKonsultasiSaya();
+    if (widget.initialConsultations != null) {
+      _myConsultations = widget.initialConsultations!
+          .map((e) => Map<String, dynamic>.from(e))
+          .where(_isPaidConsultation)
+          .toList();
+    } else {
+      _fetchKonsultasiSaya();
+    }
     if (Platform.environment.containsKey('FLUTTER_TEST')) {
-      _fetchLiveDoctors();
+      if (widget.initialConsultations == null) {
+        _fetchLiveDoctors();
+      }
     } else {
       _fetchDoctorsTimer = Timer(const Duration(milliseconds: 300), () {
         if (mounted) _fetchLiveDoctors();
@@ -257,6 +268,7 @@ class _DokterListScreenState extends State<DokterListScreen> {
         (statusBayar.isEmpty &&
             (status == 'berlangsung' ||
                 status == 'aktif' ||
+                status == 'terjadwal' ||
                 status == 'dijadwalkan' ||
                 status == 'selesai'));
   }
@@ -469,7 +481,14 @@ class _DokterListScreenState extends State<DokterListScreen> {
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
-                      const AppBrandTitle(),
+                      const Flexible(
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.centerLeft,
+                          child: AppBrandTitle(),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
                       PasienTopActionPill(userName: widget.userName),
                     ],
                   ),
