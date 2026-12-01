@@ -13,6 +13,7 @@ import 'profile/dokter_profile_screen.dart';
 import 'resep/dokter_review_resep_sheet.dart';
 import '../../onboarding_screen.dart';
 import '../../services/auth_service.dart';
+import '../../services/global_call_coordinator.dart';
 import '../../widgets/giat_background.dart';
 import '../../widgets/app_brand_title.dart';
 import '../../widgets/app_top_action_pill.dart';
@@ -94,6 +95,7 @@ class _DokterHomeScreenState extends State<DokterHomeScreen>
     } else {
       _fetchLiveDashboard();
     }
+    GlobalCallCoordinator.instance.start(role: 'dokter');
   }
 
   Future<void> _fetchLiveDashboard({bool showLoading = false}) async {

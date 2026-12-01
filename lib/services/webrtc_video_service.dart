@@ -56,6 +56,10 @@ class WebRtcVideoService {
   String _consultationId = '';
   String _sessionId = '';
   String _myRole = 'pasien';
+  String? _partnerId;
+  List<String>? _allConsultationIds;
+  String? _lastRemoteOfferSdp;
+  String? _lastRemoteAnswerSdp;
   bool _isCaller = true;
   int _currentWebCameraIndex = 0;
 
@@ -107,15 +111,33 @@ class WebRtcVideoService {
           'stun:stun.l.google.com:19302',
           'stun:stun1.l.google.com:19302',
           'stun:stun2.l.google.com:19302',
-          'stun:stun3.l.google.com:19302',
-          'stun:stun4.l.google.com:19302',
+          'stun:stun.cloudflare.com:3478',
+          'stun:relay.metered.ca:80',
         ],
       },
       {
-        'urls': 'stun:stun.cloudflare.com:3478',
+        'urls': 'turn:global.relay.metered.ca:80',
+        'username': 'openrelayproject',
+        'credential': 'openrelayproject',
+      },
+      {
+        'urls': 'turn:global.relay.metered.ca:80?transport=tcp',
+        'username': 'openrelayproject',
+        'credential': 'openrelayproject',
+      },
+      {
+        'urls': 'turn:global.relay.metered.ca:443',
+        'username': 'openrelayproject',
+        'credential': 'openrelayproject',
+      },
+      {
+        'urls': 'turn:global.relay.metered.ca:443?transport=tcp',
+        'username': 'openrelayproject',
+        'credential': 'openrelayproject',
       },
     ],
     'sdpSemantics': 'unified-plan',
+    'iceCandidatePoolSize': 4,
   };
 
   /// Meminta izin kamera & mikrofon pada perangkat mobile
@@ -143,6 +165,8 @@ class WebRtcVideoService {
     required bool isCaller,
     required String myRole, // 'pasien' | 'dokter'
     String? sessionId,
+    List<String>? allConsultationIds,
+    String? partnerId,
     VoidCallback? onStateChanged,
     void Function(String reason)? onRemoteCallEnded,
   }) async {
@@ -152,6 +176,8 @@ class WebRtcVideoService {
     _consultationId = consultationId.trim();
     _isCaller = isCaller;
     _myRole = myRole.toLowerCase().trim();
+    _allConsultationIds = allConsultationIds;
+    _partnerId = partnerId;
     _sessionId = (sessionId != null && sessionId.trim().isNotEmpty)
         ? sessionId.trim()
         : 'giat-webrtc-$_consultationId';
@@ -170,6 +196,7 @@ class WebRtcVideoService {
       _notify();
 
       await requestPermissions();
+      await _configurePlatformAudio();
       await _openLocalMedia();
 
       // Aktifkan speakerphone secara default saat video call dimulai
@@ -184,6 +211,8 @@ class WebRtcVideoService {
           role: _myRole,
           audioEnabled: !_isMuted,
           videoEnabled: !_isVideoOff,
+          allConsultationIds: _allConsultationIds,
+          partnerId: _partnerId,
         ),
       );
 
@@ -209,6 +238,24 @@ class WebRtcVideoService {
       _errorMessage = e.toString();
       _phase = WebRtcConnectionPhase.failed;
       _notify();
+    }
+  }
+
+  Future<void> _configurePlatformAudio() async {
+    if (_isTestEnv || kIsWeb) return;
+    try {
+      if (Platform.isAndroid) {
+        await Helper.setAndroidAudioConfiguration(
+          AndroidAudioConfiguration.communication,
+        );
+      } else if (Platform.isIOS) {
+        await Helper.setAppleAudioIOMode(
+          AppleAudioIOMode.localAndRemote,
+          preferSpeakerOutput: true,
+        );
+      }
+    } catch (e) {
+      debugPrint('⚠️ _configurePlatformAudio notice: $e');
     }
   }
 
@@ -275,7 +322,7 @@ class WebRtcVideoService {
       );
     }
 
-    // Kirim ICE candidate lokal ke Firebase RTDB
+    // Kirim ICE candidate lokal ke Supabase PG & Firebase RTDB
     pc.onIceCandidate = (RTCIceCandidate candidate) {
       if (_disposed || candidate.candidate == null || candidate.candidate!.isEmpty) {
         return;
@@ -283,6 +330,9 @@ class WebRtcVideoService {
       _firebaseService.addWebRtcCandidate(
         _consultationId,
         isCaller: _isCaller,
+        allConsultationIds: _allConsultationIds,
+        partnerId: _partnerId,
+        myRole: _myRole,
         candidateData: {
           'candidate': candidate.candidate,
           'sdpMid': candidate.sdpMid,
@@ -294,10 +344,14 @@ class WebRtcVideoService {
     };
 
     // Terima track audio/video dari lawan bicara (Unified Plan)
-    pc.onTrack = (RTCTrackEvent event) {
+    pc.onTrack = (RTCTrackEvent event) async {
       if (_disposed) return;
       if (event.streams.isNotEmpty) {
         _remoteStream = event.streams.first;
+        remoteRenderer.srcObject = _remoteStream;
+      } else {
+        _remoteStream ??= await createLocalMediaStream('remote_$_sessionId');
+        await _remoteStream!.addTrack(event.track);
         remoteRenderer.srcObject = _remoteStream;
       }
       if (event.track.kind == 'video') {
@@ -359,7 +413,13 @@ class WebRtcVideoService {
     // 1. Pasang listener ICE candidate dari Callee sejak awal (antrikan jika SDP Answer belum tiba)
     _remoteCandSub?.cancel();
     _remoteCandSub = _firebaseService
-        .listenWebRtcCandidates(_consultationId, listenCallerCandidates: false)
+        .listenWebRtcCandidates(
+          _consultationId,
+          listenCallerCandidates: false,
+          allConsultationIds: _allConsultationIds,
+          partnerId: _partnerId,
+          myRole: _myRole,
+        )
         .listen(_handleIncomingRemoteCandidate);
 
     // 2. Buat & publikasikan SDP Offer
@@ -369,17 +429,30 @@ class WebRtcVideoService {
     });
     await pc.setLocalDescription(offer);
 
-    await _firebaseService.publishWebRtcOffer(_consultationId, {
-      'sdp': offer.sdp,
-      'type': offer.type ?? 'offer',
-      'session_id': _sessionId,
-      'sender_role': _myRole,
-      'timestamp': DateTime.now().millisecondsSinceEpoch,
-    });
+    await _firebaseService.publishWebRtcOffer(
+      _consultationId,
+      {
+        'sdp': offer.sdp,
+        'type': offer.type ?? 'offer',
+        'session_id': _sessionId,
+        'sender_role': _myRole,
+        'timestamp': DateTime.now().millisecondsSinceEpoch,
+      },
+      allConsultationIds: _allConsultationIds,
+      partnerId: _partnerId,
+      myRole: _myRole,
+    );
 
     // 3. Dengarkan SDP Answer dari Callee
     _answerSub?.cancel();
-    _answerSub = _firebaseService.listenWebRtcAnswer(_consultationId).listen((data) async {
+    _answerSub = _firebaseService
+        .listenWebRtcAnswer(
+          _consultationId,
+          allConsultationIds: _allConsultationIds,
+          partnerId: _partnerId,
+          myRole: _myRole,
+        )
+        .listen((data) async {
       if (_disposed || _peerConnection == null) return;
       final incomingSession = (data['session_id'] ?? '').toString();
       if (_sessionId.isNotEmpty &&
@@ -390,11 +463,12 @@ class WebRtcVideoService {
 
       final sdp = (data['sdp'] ?? '').toString();
       final type = (data['type'] ?? 'answer').toString();
-      if (sdp.isEmpty) return;
+      if (sdp.isEmpty || sdp == _lastRemoteAnswerSdp) return;
 
       try {
         if (!_remoteDescriptionSet ||
             _peerConnection!.signalingState == RTCSignalingState.RTCSignalingStateHaveLocalOffer) {
+          _lastRemoteAnswerSdp = sdp;
           _phase = WebRtcConnectionPhase.connecting;
           _notify();
           await _peerConnection!.setRemoteDescription(RTCSessionDescription(sdp, type));
@@ -414,25 +488,45 @@ class WebRtcVideoService {
     // 1. Pasang listener ICE candidate dari Caller sejak awal
     _remoteCandSub?.cancel();
     _remoteCandSub = _firebaseService
-        .listenWebRtcCandidates(_consultationId, listenCallerCandidates: true)
+        .listenWebRtcCandidates(
+          _consultationId,
+          listenCallerCandidates: true,
+          allConsultationIds: _allConsultationIds,
+          partnerId: _partnerId,
+          myRole: _myRole,
+        )
         .listen(_handleIncomingRemoteCandidate);
 
     // 2. Dengarkan SDP Offer dari Caller lalu balas dengan SDP Answer
     _offerSub?.cancel();
-    _offerSub = _firebaseService.listenWebRtcOffer(_consultationId).listen((data) async {
+    _offerSub = _firebaseService
+        .listenWebRtcOffer(
+          _consultationId,
+          allConsultationIds: _allConsultationIds,
+          partnerId: _partnerId,
+          myRole: _myRole,
+        )
+        .listen((data) async {
       if (_disposed || _peerConnection == null) return;
       final incomingSession = (data['session_id'] ?? '').toString();
-      if (incomingSession.isNotEmpty) {
+      if (_sessionId.isNotEmpty &&
+          incomingSession.isNotEmpty &&
+          incomingSession != _sessionId &&
+          _remoteDescriptionSet) {
+        return;
+      }
+      if (incomingSession.isNotEmpty && !_remoteDescriptionSet) {
         _sessionId = incomingSession;
       }
 
       final sdp = (data['sdp'] ?? '').toString();
       final type = (data['type'] ?? 'offer').toString();
-      if (sdp.isEmpty) return;
+      if (sdp.isEmpty || sdp == _lastRemoteOfferSdp) return;
 
       try {
         if (!_remoteDescriptionSet ||
             _peerConnection!.signalingState == RTCSignalingState.RTCSignalingStateStable) {
+          _lastRemoteOfferSdp = sdp;
           await _peerConnection!.setRemoteDescription(RTCSessionDescription(sdp, type));
           _remoteDescriptionSet = true;
 
@@ -442,13 +536,19 @@ class WebRtcVideoService {
           });
           await _peerConnection!.setLocalDescription(answer);
 
-          await _firebaseService.publishWebRtcAnswer(_consultationId, {
-            'sdp': answer.sdp,
-            'type': answer.type ?? 'answer',
-            'session_id': _sessionId,
-            'sender_role': _myRole,
-            'timestamp': DateTime.now().millisecondsSinceEpoch,
-          });
+          await _firebaseService.publishWebRtcAnswer(
+            _consultationId,
+            {
+              'sdp': answer.sdp,
+              'type': answer.type ?? 'answer',
+              'session_id': _sessionId,
+              'sender_role': _myRole,
+              'timestamp': DateTime.now().millisecondsSinceEpoch,
+            },
+            allConsultationIds: _allConsultationIds,
+            partnerId: _partnerId,
+            myRole: _myRole,
+          );
 
           await _flushPendingCandidates();
         }
@@ -508,13 +608,19 @@ class WebRtcVideoService {
         'offerToReceiveVideo': 1,
       });
       await _peerConnection!.setLocalDescription(offer);
-      await _firebaseService.publishWebRtcOffer(_consultationId, {
-        'sdp': offer.sdp,
-        'type': offer.type ?? 'offer',
-        'session_id': _sessionId,
-        'sender_role': _myRole,
-        'timestamp': DateTime.now().millisecondsSinceEpoch,
-      });
+      await _firebaseService.publishWebRtcOffer(
+        _consultationId,
+        {
+          'sdp': offer.sdp,
+          'type': offer.type ?? 'offer',
+          'session_id': _sessionId,
+          'sender_role': _myRole,
+          'timestamp': DateTime.now().millisecondsSinceEpoch,
+        },
+        allConsultationIds: _allConsultationIds,
+        partnerId: _partnerId,
+        myRole: _myRole,
+      );
     } catch (e) {
       debugPrint('⚠️ ICE restart notice: $e');
     }
@@ -525,7 +631,13 @@ class WebRtcVideoService {
 
     _peerMediaSub?.cancel();
     _peerMediaSub = _firebaseService
-        .listenPeerMediaState(_consultationId, partnerRole: partnerRole)
+        .listenPeerMediaState(
+          _consultationId,
+          partnerRole: partnerRole,
+          allConsultationIds: _allConsultationIds,
+          partnerId: _partnerId,
+          myRole: _myRole,
+        )
         .listen((state) {
       if (_disposed) return;
       _isRemoteAudioEnabled = state['audio_enabled'] != false;
@@ -534,7 +646,14 @@ class WebRtcVideoService {
     });
 
     _callSignalSub?.cancel();
-    _callSignalSub = _firebaseService.listenCallSignaling(_consultationId).listen((signal) {
+    _callSignalSub = _firebaseService
+        .listenCallSignaling(
+          _consultationId,
+          allConsultationIds: _allConsultationIds,
+          partnerId: _partnerId,
+          myRole: _myRole,
+        )
+        .listen((signal) {
       if (_disposed || signal == null || _localHangupTriggered) return;
       final st = signal.status.toLowerCase();
       if (st == 'accepted' && _phase == WebRtcConnectionPhase.ringing) {
@@ -578,6 +697,8 @@ class WebRtcVideoService {
           role: _myRole,
           audioEnabled: !_isMuted,
           videoEnabled: !_isVideoOff,
+          allConsultationIds: _allConsultationIds,
+          partnerId: _partnerId,
         ),
       );
     }
@@ -598,6 +719,8 @@ class WebRtcVideoService {
           role: _myRole,
           audioEnabled: !_isMuted,
           videoEnabled: !_isVideoOff,
+          allConsultationIds: _allConsultationIds,
+          partnerId: _partnerId,
         ),
       );
     }
@@ -666,8 +789,23 @@ class WebRtcVideoService {
     await _cancelSubscriptions();
 
     if (!_isTestEnv && notifyRemote && _consultationId.isNotEmpty) {
-      unawaited(_firebaseService.clearCallSignal(_consultationId));
-      unawaited(_firebaseService.clearWebRtcRoom(_consultationId));
+      unawaited(
+        _firebaseService.clearCallSignal(
+          _consultationId,
+          roomId: _sessionId,
+          myRole: _myRole,
+          allConsultationIds: _allConsultationIds,
+          partnerId: _partnerId,
+        ),
+      );
+      unawaited(
+        _firebaseService.clearWebRtcRoom(
+          _consultationId,
+          allConsultationIds: _allConsultationIds,
+          partnerId: _partnerId,
+          myRole: _myRole,
+        ),
+      );
     }
 
     await _closeMediaAndPeer();

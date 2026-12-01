@@ -10,6 +10,7 @@ import '../../../models/chat_message_model.dart';
 import '../../../models/call_signal_model.dart';
 import '../../../services/konsultasi_api_service.dart';
 import '../../../services/firebase_realtime_service.dart';
+import '../../../services/global_call_coordinator.dart';
 import '../../../services/ringtone_player.dart';
 import '../../../services/storage_service.dart';
 import '../../../widgets/incoming_call_dialog.dart';
@@ -82,6 +83,8 @@ class _DokterRoomChatScreenState extends State<DokterRoomChatScreen> {
   bool _isPatientTyping = false;
   bool _isIncomingCallModalShowing = false;
   bool _isInVideoCall = false;
+  String? _registeredChannelKey;
+  final Set<String> _handledCallSessionIds = {};
 
   late String _activeConsultationId;
   String get _consultationId => _activeConsultationId;
@@ -522,18 +525,42 @@ class _DokterRoomChatScreenState extends State<DokterRoomChatScreen> {
       });
     });
 
-    // 3. Mendengarkan Call Signaling dari Firebase RTDB
+    // 3. Mendengarkan Call Signaling (Supabase PG Canonical Channel + Firebase RTDB)
+    unawaited(
+      _firebaseService
+          .resolveSignalingChannel(
+        _consultationId,
+        allConsultationIds: _allConsultationIds,
+        partnerId: widget.patient.id,
+        myRole: 'dokter',
+      )
+          .then((info) {
+        if (!mounted) return;
+        _registeredChannelKey = info.channelKey;
+        GlobalCallCoordinator.instance.registerActiveChatChannel(info.channelKey);
+      }),
+    );
+
     _callSub?.cancel();
-    _callSub = _firebaseService.listenCallSignaling(_consultationId).listen((signal) {
+    _callSub = _firebaseService
+        .listenCallSignaling(
+      _consultationId,
+      allConsultationIds: _allConsultationIds,
+      partnerId: widget.patient.id,
+      myRole: 'dokter',
+    )
+        .listen((signal) {
       if (!mounted || signal == null) return;
 
       final status = signal.status.toLowerCase();
       final callerRole = signal.callerRole.toLowerCase();
+      final sid = signal.roomId;
 
       if (status == 'ringing' &&
           callerRole != 'dokter' &&
           !_isIncomingCallModalShowing &&
-          !_isInVideoCall) {
+          !_isInVideoCall &&
+          (sid.isEmpty || !_handledCallSessionIds.contains(sid))) {
         _showIncomingCallModal(signal);
       } else if (status == 'ended' || status == 'rejected') {
         _ringtonePlayer.stop();
@@ -547,6 +574,7 @@ class _DokterRoomChatScreenState extends State<DokterRoomChatScreen> {
 
   @override
   void dispose() {
+    GlobalCallCoordinator.instance.unregisterActiveChatChannel(_registeredChannelKey);
     _scheduleWatchTimer?.cancel();
     _msgSub?.cancel();
     _typingSub?.cancel();
@@ -648,7 +676,12 @@ class _DokterRoomChatScreenState extends State<DokterRoomChatScreen> {
     final roomId = 'giat-webrtc-$_consultationId-${DateTime.now().millisecondsSinceEpoch}';
     unawaited(_apiService.startVideoCall(_consultationId));
 
-    await _firebaseService.clearWebRtcRoom(_consultationId);
+    await _firebaseService.clearWebRtcRoom(
+      _consultationId,
+      allConsultationIds: _allConsultationIds,
+      partnerId: widget.patient.id,
+      myRole: 'dokter',
+    );
     await _firebaseService.updateCallSignal(
       _consultationId,
       CallSignalModel(
@@ -658,10 +691,13 @@ class _DokterRoomChatScreenState extends State<DokterRoomChatScreen> {
         callerRole: 'dokter',
         roomId: roomId,
       ),
+      allConsultationIds: _allConsultationIds,
+      partnerId: widget.patient.id,
     );
 
     if (!mounted) return;
     _isInVideoCall = true;
+    GlobalCallCoordinator.instance.setInVideoCall(true);
     await Navigator.push(
       context,
       MaterialPageRoute(
@@ -672,9 +708,12 @@ class _DokterRoomChatScreenState extends State<DokterRoomChatScreen> {
           consultationId: _consultationId,
           isCaller: true,
           roomId: roomId,
+          allConsultationIds: _allConsultationIds,
+          partnerId: widget.patient.id,
         ),
       ),
     );
+    GlobalCallCoordinator.instance.setInVideoCall(false);
     _isInVideoCall = false;
   }
 
@@ -692,6 +731,9 @@ class _DokterRoomChatScreenState extends State<DokterRoomChatScreen> {
         onReject: () async {
           _ringtonePlayer.stop();
           _isIncomingCallModalShowing = false;
+          if (signal.roomId.isNotEmpty) {
+            _handledCallSessionIds.add(signal.roomId);
+          }
           Navigator.pop(ctx);
           unawaited(_apiService.respondCallSignal(_consultationId, 'reject'));
           await _firebaseService.updateCallSignal(
@@ -703,11 +745,16 @@ class _DokterRoomChatScreenState extends State<DokterRoomChatScreen> {
               callerRole: 'dokter',
               roomId: signal.roomId,
             ),
+            allConsultationIds: _allConsultationIds,
+            partnerId: widget.patient.id,
           );
         },
         onAccept: () async {
           _ringtonePlayer.stop();
           _isIncomingCallModalShowing = false;
+          if (signal.roomId.isNotEmpty) {
+            _handledCallSessionIds.add(signal.roomId);
+          }
           Navigator.pop(ctx);
           unawaited(_apiService.respondCallSignal(_consultationId, 'accept'));
 
@@ -723,10 +770,13 @@ class _DokterRoomChatScreenState extends State<DokterRoomChatScreen> {
               callerRole: 'dokter',
               roomId: roomId,
             ),
+            allConsultationIds: _allConsultationIds,
+            partnerId: widget.patient.id,
           );
 
           if (!mounted) return;
           _isInVideoCall = true;
+          GlobalCallCoordinator.instance.setInVideoCall(true);
           await Navigator.push(
             context,
             MaterialPageRoute(
@@ -737,13 +787,18 @@ class _DokterRoomChatScreenState extends State<DokterRoomChatScreen> {
                 consultationId: _consultationId,
                 isCaller: false,
                 roomId: roomId,
+                allConsultationIds: _allConsultationIds,
+                partnerId: widget.patient.id,
               ),
             ),
           );
+          GlobalCallCoordinator.instance.setInVideoCall(false);
           _isInVideoCall = false;
         },
       ),
-    );
+    ).then((_) {
+      _isIncomingCallModalShowing = false;
+    });
   }
 
   void _scrollToBottom() {

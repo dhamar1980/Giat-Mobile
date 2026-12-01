@@ -8,6 +8,7 @@ import '../../../models/chat_message_model.dart';
 import '../../../models/call_signal_model.dart';
 import '../../../services/konsultasi_api_service.dart';
 import '../../../services/firebase_realtime_service.dart';
+import '../../../services/global_call_coordinator.dart';
 import '../../../services/ringtone_player.dart';
 import '../../../services/storage_service.dart';
 import '../../../widgets/incoming_call_dialog.dart';
@@ -82,6 +83,8 @@ class _KonsultasiChatScreenState extends State<KonsultasiChatScreen> {
   bool _isDoctorTyping = false;
   bool _isIncomingCallModalShowing = false;
   bool _isInVideoCall = false;
+  String? _registeredChannelKey;
+  final Set<String> _handledCallSessionIds = {};
 
   String? _bookingIsiKonsultasi;
   late List<Map<String, dynamic>> _messages;
@@ -381,18 +384,40 @@ class _KonsultasiChatScreenState extends State<KonsultasiChatScreen> {
       });
     });
 
-    // 3. Mendengarkan Call Signaling dari Firebase RTDB
+    // 3. Mendengarkan Call Signaling (Supabase PG Canonical Channel + Firebase RTDB)
+    unawaited(
+      _firebaseService
+          .resolveSignalingChannel(
+        _activeConsultationId,
+        allConsultationIds: _allConsultationIds,
+        myRole: 'pasien',
+      )
+          .then((info) {
+        if (!mounted) return;
+        _registeredChannelKey = info.channelKey;
+        GlobalCallCoordinator.instance.registerActiveChatChannel(info.channelKey);
+      }),
+    );
+
     _callSub?.cancel();
-    _callSub = _firebaseService.listenCallSignaling(_activeConsultationId).listen((signal) {
+    _callSub = _firebaseService
+        .listenCallSignaling(
+      _activeConsultationId,
+      allConsultationIds: _allConsultationIds,
+      myRole: 'pasien',
+    )
+        .listen((signal) {
       if (!mounted || signal == null) return;
 
       final status = signal.status.toLowerCase();
       final callerRole = signal.callerRole.toLowerCase();
+      final sid = signal.roomId;
 
       if (status == 'ringing' &&
           callerRole != 'pasien' &&
           !_isIncomingCallModalShowing &&
-          !_isInVideoCall) {
+          !_isInVideoCall &&
+          (sid.isEmpty || !_handledCallSessionIds.contains(sid))) {
         _showIncomingCallModal(signal);
       } else if (status == 'ended' || status == 'rejected') {
         _ringtonePlayer.stop();
@@ -670,6 +695,7 @@ class _KonsultasiChatScreenState extends State<KonsultasiChatScreen> {
 
   @override
   void dispose() {
+    GlobalCallCoordinator.instance.unregisterActiveChatChannel(_registeredChannelKey);
     _scheduleWatchTimer?.cancel();
     _msgSub?.cancel();
     _typingSub?.cancel();
@@ -770,7 +796,11 @@ class _KonsultasiChatScreenState extends State<KonsultasiChatScreen> {
     final roomId = 'giat-webrtc-$_activeConsultationId-${DateTime.now().millisecondsSinceEpoch}';
     unawaited(_apiService.startVideoCall(_activeConsultationId));
 
-    await _firebaseService.clearWebRtcRoom(_activeConsultationId);
+    await _firebaseService.clearWebRtcRoom(
+      _activeConsultationId,
+      allConsultationIds: _allConsultationIds,
+      myRole: 'pasien',
+    );
     await _firebaseService.updateCallSignal(
       _activeConsultationId,
       CallSignalModel(
@@ -780,10 +810,12 @@ class _KonsultasiChatScreenState extends State<KonsultasiChatScreen> {
         callerRole: 'pasien',
         roomId: roomId,
       ),
+      allConsultationIds: _allConsultationIds,
     );
 
     if (!mounted) return;
     _isInVideoCall = true;
+    GlobalCallCoordinator.instance.setInVideoCall(true);
     await Navigator.push(
       context,
       MaterialPageRoute(
@@ -794,9 +826,11 @@ class _KonsultasiChatScreenState extends State<KonsultasiChatScreen> {
           consultationId: _activeConsultationId,
           isCaller: true,
           roomId: roomId,
+          allConsultationIds: _allConsultationIds,
         ),
       ),
     );
+    GlobalCallCoordinator.instance.setInVideoCall(false);
     _isInVideoCall = false;
   }
 
@@ -814,6 +848,9 @@ class _KonsultasiChatScreenState extends State<KonsultasiChatScreen> {
         onReject: () async {
           _ringtonePlayer.stop();
           _isIncomingCallModalShowing = false;
+          if (signal.roomId.isNotEmpty) {
+            _handledCallSessionIds.add(signal.roomId);
+          }
           Navigator.pop(ctx);
           unawaited(_apiService.respondCallSignal(_activeConsultationId, 'reject'));
           await _firebaseService.updateCallSignal(
@@ -825,11 +862,15 @@ class _KonsultasiChatScreenState extends State<KonsultasiChatScreen> {
               callerRole: 'pasien',
               roomId: signal.roomId,
             ),
+            allConsultationIds: _allConsultationIds,
           );
         },
         onAccept: () async {
           _ringtonePlayer.stop();
           _isIncomingCallModalShowing = false;
+          if (signal.roomId.isNotEmpty) {
+            _handledCallSessionIds.add(signal.roomId);
+          }
           Navigator.pop(ctx);
           unawaited(_apiService.respondCallSignal(_activeConsultationId, 'accept'));
 
@@ -845,10 +886,12 @@ class _KonsultasiChatScreenState extends State<KonsultasiChatScreen> {
               callerRole: 'pasien',
               roomId: roomId,
             ),
+            allConsultationIds: _allConsultationIds,
           );
 
           if (!mounted) return;
           _isInVideoCall = true;
+          GlobalCallCoordinator.instance.setInVideoCall(true);
           await Navigator.push(
             context,
             MaterialPageRoute(
@@ -859,13 +902,17 @@ class _KonsultasiChatScreenState extends State<KonsultasiChatScreen> {
                 consultationId: _activeConsultationId,
                 isCaller: false,
                 roomId: roomId,
+                allConsultationIds: _allConsultationIds,
               ),
             ),
           );
+          GlobalCallCoordinator.instance.setInVideoCall(false);
           _isInVideoCall = false;
         },
       ),
-    );
+    ).then((_) {
+      _isIncomingCallModalShowing = false;
+    });
   }
 
   void _scrollToBottom() {

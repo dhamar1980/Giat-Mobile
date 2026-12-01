@@ -19,6 +19,8 @@ class DokterVideoCallScreen extends StatefulWidget {
   final dynamic consultationId;
   final bool isCaller;
   final String? roomId;
+  final List<String>? allConsultationIds;
+  final String? partnerId;
   final void Function(int durationMinutes)? onCallEnded;
 
   const DokterVideoCallScreen({
@@ -30,6 +32,8 @@ class DokterVideoCallScreen extends StatefulWidget {
     this.consultationId,
     this.isCaller = true,
     this.roomId,
+    this.allConsultationIds,
+    this.partnerId,
     this.onCallEnded,
   });
 
@@ -83,6 +87,8 @@ class _DokterVideoCallScreenState extends State<DokterVideoCallScreen> {
       isCaller: widget.isCaller,
       myRole: 'dokter',
       sessionId: widget.roomId,
+      allConsultationIds: widget.allConsultationIds,
+      partnerId: widget.partnerId,
       onStateChanged: () {
         if (!mounted) return;
         setState(() {

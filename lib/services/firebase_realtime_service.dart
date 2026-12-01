@@ -6,6 +6,7 @@ import 'package:firebase_database/firebase_database.dart';
 import 'package:flutter/foundation.dart';
 import '../models/chat_message_model.dart';
 import '../models/call_signal_model.dart';
+import 'supabase_signaling_service.dart';
 
 /// Layanan Firebase Realtime Database untuk Sinkronisasi Chat & Video Call Signaling (<100ms)
 /// Mendukung Dual-Layer: Native Firebase SDK + Direct RTDB REST API (sesuai backend Giat-Web)
@@ -246,22 +247,89 @@ class FirebaseRealtimeService {
     return controller.stream;
   }
 
-  /// 3. Mendengarkan sinyal panggilan video masuk
-  Stream<CallSignalModel?> listenCallSignaling(dynamic consultationId) {
+  final SupabaseSignalingService _pgSignaling = SupabaseSignalingService.instance;
+
+  Future<SignalingChannelInfo> resolveSignalingChannel(
+    dynamic consultationId, {
+    List<String>? allConsultationIds,
+    String? partnerId,
+    String? myRole,
+  }) {
+    return _pgSignaling.resolveChannelInfo(
+      consultationId.toString(),
+      allConsultationIds: allConsultationIds,
+      partnerId: partnerId,
+      myRole: myRole,
+    );
+  }
+
+  /// 3. Mendengarkan sinyal panggilan video masuk (Primary: Supabase PG Canonical Channel + Secondary: Firebase RTDB)
+  Stream<CallSignalModel?> listenCallSignaling(
+    dynamic consultationId, {
+    List<String>? allConsultationIds,
+    String? partnerId,
+    String? myRole,
+  }) {
     final cId = consultationId.toString();
     final controller = StreamController<CallSignalModel?>.broadcast();
     String lastSignalKey = '';
+    bool hasReceivedAny = false;
 
     StreamSubscription? nativeSub;
     Timer? pollTimer;
 
-    void emitIfChanged(Map<dynamic, dynamic> rawMap) {
+    void emitIfChanged(Map<dynamic, dynamic> rawMap, {bool fromInitial = false}) {
       final model = CallSignalModel.fromMap(rawMap);
+      final st = model.status.toLowerCase();
+      if (st.isEmpty) return;
+
+      // Abaikan status ended/rejected lama saat listener pertama kali menyala
+      if (!hasReceivedAny && (st == 'ended' || st == 'rejected')) {
+        hasReceivedAny = true;
+        lastSignalKey = '${model.status}|${model.roomId}|${model.callerRole}';
+        return;
+      }
+
+      hasReceivedAny = true;
       final sigKey = '${model.status}|${model.roomId}|${model.callerRole}';
-      if (model.status.isNotEmpty && sigKey != lastSignalKey) {
+      if (sigKey != lastSignalKey) {
         lastSignalKey = sigKey;
         controller.add(model);
       }
+    }
+
+    if (!_isTestEnv) {
+      SignalingChannelInfo? resolvedChannel;
+
+      Future<void> pollOnce() async {
+        if (controller.isClosed) return;
+        try {
+          resolvedChannel ??= await resolveSignalingChannel(
+            cId,
+            allConsultationIds: allConsultationIds,
+            partnerId: partnerId,
+            myRole: myRole,
+          );
+          final pgRow = await _pgSignaling.fetchLatestSignal(
+            channelKey: resolvedChannel!.channelKey,
+            signalType: 'call_status',
+          );
+          if (pgRow != null && pgRow['payload'] is Map && !controller.isClosed) {
+            final payload = Map<String, dynamic>.from(pgRow['payload'] as Map);
+            emitIfChanged(payload);
+            return;
+          }
+
+          // Fallback Firebase REST jika PG belum ada data
+          final val = await getRest('konsultasi/$cId/call_signaling');
+          if (val is Map && !controller.isClosed) {
+            emitIfChanged(Map<dynamic, dynamic>.from(val));
+          }
+        } catch (_) {}
+      }
+
+      Future.microtask(pollOnce);
+      pollTimer = Timer.periodic(const Duration(milliseconds: 700), (_) => pollOnce());
     }
 
     final db = _db;
@@ -275,18 +343,6 @@ class FirebaseRealtimeService {
           }
         }, onError: (_) {});
       } catch (_) {}
-    }
-
-    if (!_isTestEnv) {
-      pollTimer = Timer.periodic(const Duration(milliseconds: 1200), (_) async {
-        if (controller.isClosed) return;
-        try {
-          final val = await getRest('konsultasi/$cId/call_signaling');
-          if (val is Map) {
-            emitIfChanged(Map<dynamic, dynamic>.from(val));
-          }
-        } catch (_) {}
-      });
     }
 
     controller.onCancel = () {
@@ -304,68 +360,151 @@ class FirebaseRealtimeService {
   int _candidateSeq = 0;
 
   /// Bersihkan room signaling WebRTC sebelum memulai sesi baru atau setelah selesai
-  Future<void> clearWebRtcRoom(dynamic consultationId) async {
+  Future<void> clearWebRtcRoom(
+    dynamic consultationId, {
+    List<String>? allConsultationIds,
+    String? partnerId,
+    String? myRole,
+  }) async {
     final cId = consultationId.toString();
     if (cId.isEmpty) return;
-    await writeRest('konsultasi/$cId/webrtc', null, method: 'DELETE');
+
+    if (!_isTestEnv) {
+      try {
+        final channel = await resolveSignalingChannel(
+          cId,
+          allConsultationIds: allConsultationIds,
+          partnerId: partnerId,
+          myRole: myRole,
+        );
+        await _pgSignaling.clearWebRtcNegotiation(channel);
+      } catch (e) {
+        debugPrint('⚠️ clearWebRtcRoom PG notice: $e');
+      }
+    }
+
+    unawaited(writeRest('konsultasi/$cId/webrtc', null, method: 'DELETE'));
     try {
       final db = _db;
       if (db != null) {
-        await db.ref('konsultasi/$cId/webrtc').remove();
+        unawaited(db.ref('konsultasi/$cId/webrtc').remove().catchError((_) {}));
       }
-    } catch (e) {
-      debugPrint('⚠️ clearWebRtcRoom native notice: $e');
-    }
+    } catch (_) {}
   }
 
   /// Publikasikan SDP Offer dari pemanggil (Caller)
   Future<void> publishWebRtcOffer(
     dynamic consultationId,
-    Map<String, dynamic> offerPayload,
-  ) async {
+    Map<String, dynamic> offerPayload, {
+    List<String>? allConsultationIds,
+    String? partnerId,
+    String? myRole,
+  }) async {
     final cId = consultationId.toString();
-    await writeRest('konsultasi/$cId/webrtc/offer', offerPayload, method: 'PUT');
+    final sessionId = (offerPayload['session_id'] ?? '').toString();
+    final senderRole = (offerPayload['sender_role'] ?? myRole ?? 'pasien').toString();
+
+    if (!_isTestEnv) {
+      final channel = await resolveSignalingChannel(
+        cId,
+        allConsultationIds: allConsultationIds,
+        partnerId: partnerId,
+        myRole: senderRole,
+      );
+      await _pgSignaling.upsertSignal(
+        channel: channel,
+        signalType: 'offer',
+        senderRole: senderRole,
+        sessionId: sessionId,
+        payload: offerPayload,
+      );
+    }
+
+    unawaited(writeRest('konsultasi/$cId/webrtc/offer', offerPayload, method: 'PUT'));
     try {
       final db = _db;
       if (db != null) {
-        await db.ref('konsultasi/$cId/webrtc/offer').set(offerPayload);
+        unawaited(db.ref('konsultasi/$cId/webrtc/offer').set(offerPayload).catchError((_) {}));
       }
-    } catch (e) {
-      debugPrint('⚠️ publishWebRtcOffer native notice: $e');
-    }
+    } catch (_) {}
   }
 
   /// Publikasikan SDP Answer dari penerima (Callee)
   Future<void> publishWebRtcAnswer(
     dynamic consultationId,
-    Map<String, dynamic> answerPayload,
-  ) async {
+    Map<String, dynamic> answerPayload, {
+    List<String>? allConsultationIds,
+    String? partnerId,
+    String? myRole,
+  }) async {
     final cId = consultationId.toString();
-    await writeRest('konsultasi/$cId/webrtc/answer', answerPayload, method: 'PUT');
+    final sessionId = (answerPayload['session_id'] ?? '').toString();
+    final senderRole = (answerPayload['sender_role'] ?? myRole ?? 'dokter').toString();
+
+    if (!_isTestEnv) {
+      final channel = await resolveSignalingChannel(
+        cId,
+        allConsultationIds: allConsultationIds,
+        partnerId: partnerId,
+        myRole: senderRole,
+      );
+      await _pgSignaling.upsertSignal(
+        channel: channel,
+        signalType: 'answer',
+        senderRole: senderRole,
+        sessionId: sessionId,
+        payload: answerPayload,
+      );
+    }
+
+    unawaited(writeRest('konsultasi/$cId/webrtc/answer', answerPayload, method: 'PUT'));
     try {
       final db = _db;
       if (db != null) {
-        await db.ref('konsultasi/$cId/webrtc/answer').set(answerPayload);
+        unawaited(db.ref('konsultasi/$cId/webrtc/answer').set(answerPayload).catchError((_) {}));
       }
-    } catch (e) {
-      debugPrint('⚠️ publishWebRtcAnswer native notice: $e');
-    }
+    } catch (_) {}
   }
 
-  /// Mendengarkan SDP Offer secara realtime (Native + Fast REST Sync)
-  Stream<Map<String, dynamic>> listenWebRtcOffer(dynamic consultationId) {
-    return _listenWebRtcSdpNode(consultationId, 'offer');
+  /// Mendengarkan SDP Offer secara realtime
+  Stream<Map<String, dynamic>> listenWebRtcOffer(
+    dynamic consultationId, {
+    List<String>? allConsultationIds,
+    String? partnerId,
+    String? myRole,
+  }) {
+    return _listenWebRtcSdpNode(
+      consultationId,
+      'offer',
+      allConsultationIds: allConsultationIds,
+      partnerId: partnerId,
+      myRole: myRole,
+    );
   }
 
-  /// Mendengarkan SDP Answer secara realtime (Native + Fast REST Sync)
-  Stream<Map<String, dynamic>> listenWebRtcAnswer(dynamic consultationId) {
-    return _listenWebRtcSdpNode(consultationId, 'answer');
+  /// Mendengarkan SDP Answer secara realtime
+  Stream<Map<String, dynamic>> listenWebRtcAnswer(
+    dynamic consultationId, {
+    List<String>? allConsultationIds,
+    String? partnerId,
+    String? myRole,
+  }) {
+    return _listenWebRtcSdpNode(
+      consultationId,
+      'answer',
+      allConsultationIds: allConsultationIds,
+      partnerId: partnerId,
+      myRole: myRole,
+    );
   }
 
   Stream<Map<String, dynamic>> _listenWebRtcSdpNode(
     dynamic consultationId,
-    String nodeName,
-  ) {
+    String nodeName, {
+    List<String>? allConsultationIds,
+    String? partnerId,
+    String? myRole,
+  }) {
     final cId = consultationId.toString();
     final controller = StreamController<Map<String, dynamic>>.broadcast();
     String lastKey = '';
@@ -385,6 +524,38 @@ class FirebaseRealtimeService {
       }
     }
 
+    if (!_isTestEnv) {
+      SignalingChannelInfo? resolvedChannel;
+
+      Future<void> pollOnce() async {
+        if (controller.isClosed) return;
+        try {
+          resolvedChannel ??= await resolveSignalingChannel(
+            cId,
+            allConsultationIds: allConsultationIds,
+            partnerId: partnerId,
+            myRole: myRole,
+          );
+          final pgRow = await _pgSignaling.fetchLatestSignal(
+            channelKey: resolvedChannel!.channelKey,
+            signalType: nodeName,
+          );
+          if (pgRow != null && pgRow['payload'] is Map && !controller.isClosed) {
+            emitSdp(Map<dynamic, dynamic>.from(pgRow['payload'] as Map));
+            return;
+          }
+
+          final val = await getRest('konsultasi/$cId/webrtc/$nodeName');
+          if (val is Map && !controller.isClosed) {
+            emitSdp(Map<dynamic, dynamic>.from(val));
+          }
+        } catch (_) {}
+      }
+
+      Future.microtask(pollOnce);
+      pollTimer = Timer.periodic(const Duration(milliseconds: 600), (_) => pollOnce());
+    }
+
     final db = _db;
     if (db != null) {
       try {
@@ -398,27 +569,6 @@ class FirebaseRealtimeService {
       } catch (_) {}
     }
 
-    if (!_isTestEnv) {
-      // Initial immediate fetch + fast polling fallback
-      Future.microtask(() async {
-        if (controller.isClosed) return;
-        final val = await getRest('konsultasi/$cId/webrtc/$nodeName');
-        if (val is Map && !controller.isClosed) {
-          emitSdp(Map<dynamic, dynamic>.from(val));
-        }
-      });
-
-      pollTimer = Timer.periodic(const Duration(milliseconds: 900), (_) async {
-        if (controller.isClosed) return;
-        try {
-          final val = await getRest('konsultasi/$cId/webrtc/$nodeName');
-          if (val is Map && !controller.isClosed) {
-            emitSdp(Map<dynamic, dynamic>.from(val));
-          }
-        } catch (_) {}
-      });
-    }
-
     controller.onCancel = () {
       nativeSub?.cancel();
       pollTimer?.cancel();
@@ -427,41 +577,64 @@ class FirebaseRealtimeService {
     return controller.stream;
   }
 
-  /// Kirim ICE Candidate lokal ke Firebase RTDB
+  /// Kirim ICE Candidate lokal ke Supabase PG & Firebase RTDB
   Future<void> addWebRtcCandidate(
     dynamic consultationId, {
     required bool isCaller,
     required Map<String, dynamic> candidateData,
+    List<String>? allConsultationIds,
+    String? partnerId,
+    String? myRole,
   }) async {
     final cId = consultationId.toString();
     final bucket = isCaller ? 'caller_candidates' : 'callee_candidates';
+    final senderTag = isCaller ? 'caller' : 'callee';
+    final sessionId = (candidateData['session_id'] ?? '').toString();
+
+    if (!_isTestEnv) {
+      final channel = await resolveSignalingChannel(
+        cId,
+        allConsultationIds: allConsultationIds,
+        partnerId: partnerId,
+        myRole: myRole,
+      );
+      await _pgSignaling.insertCandidate(
+        channel: channel,
+        senderRole: senderTag,
+        sessionId: sessionId,
+        payload: candidateData,
+      );
+    }
+
     _candidateSeq++;
     final candId = 'cand_${DateTime.now().microsecondsSinceEpoch}_$_candidateSeq';
-
-    await writeRest(
-      'konsultasi/$cId/webrtc/$bucket/$candId',
-      candidateData,
-      method: 'PUT',
+    unawaited(
+      writeRest('konsultasi/$cId/webrtc/$bucket/$candId', candidateData, method: 'PUT'),
     );
     try {
       final db = _db;
       if (db != null) {
-        await db.ref('konsultasi/$cId/webrtc/$bucket/$candId').set(candidateData);
+        unawaited(
+          db.ref('konsultasi/$cId/webrtc/$bucket/$candId').set(candidateData).catchError((_) {}),
+        );
       }
-    } catch (e) {
-      debugPrint('⚠️ addWebRtcCandidate native notice: $e');
-    }
+    } catch (_) {}
   }
 
   /// Mendengarkan ICE Candidates dari lawan bicara secara realtime
   Stream<Map<String, dynamic>> listenWebRtcCandidates(
     dynamic consultationId, {
     required bool listenCallerCandidates,
+    List<String>? allConsultationIds,
+    String? partnerId,
+    String? myRole,
   }) {
     final cId = consultationId.toString();
     final bucket = listenCallerCandidates ? 'caller_candidates' : 'callee_candidates';
+    final targetTag = listenCallerCandidates ? 'caller' : 'callee';
     final controller = StreamController<Map<String, dynamic>>.broadcast();
     final Set<String> emittedCandidates = {};
+    int lastPgId = 0;
 
     StreamSubscription? nativeSub;
     Timer? pollTimer;
@@ -480,6 +653,47 @@ class FirebaseRealtimeService {
       }
     }
 
+    if (!_isTestEnv) {
+      SignalingChannelInfo? resolvedChannel;
+
+      Future<void> pollOnce() async {
+        if (controller.isClosed) return;
+        try {
+          resolvedChannel ??= await resolveSignalingChannel(
+            cId,
+            allConsultationIds: allConsultationIds,
+            partnerId: partnerId,
+            myRole: myRole,
+          );
+          final pgRows = await _pgSignaling.fetchCandidates(
+            channelKey: resolvedChannel!.channelKey,
+            senderRole: targetTag,
+            afterId: lastPgId,
+          );
+          for (final item in pgRows) {
+            if (controller.isClosed) break;
+            final rId = item['row_id'] as int? ?? 0;
+            if (rId > lastPgId) lastPgId = rId;
+            if (item['payload'] is Map) {
+              emitCandidate(Map<dynamic, dynamic>.from(item['payload'] as Map));
+            }
+          }
+
+          if (pgRows.isEmpty) {
+            final val = await getRest('konsultasi/$cId/webrtc/$bucket');
+            if (val is Map && !controller.isClosed) {
+              val.forEach((_, item) {
+                if (item is Map) emitCandidate(Map<dynamic, dynamic>.from(item));
+              });
+            }
+          }
+        } catch (_) {}
+      }
+
+      Future.microtask(pollOnce);
+      pollTimer = Timer.periodic(const Duration(milliseconds: 650), (_) => pollOnce());
+    }
+
     final db = _db;
     if (db != null) {
       try {
@@ -491,30 +705,6 @@ class FirebaseRealtimeService {
           }
         }, onError: (_) {});
       } catch (_) {}
-    }
-
-    if (!_isTestEnv) {
-      Future.microtask(() async {
-        if (controller.isClosed) return;
-        final val = await getRest('konsultasi/$cId/webrtc/$bucket');
-        if (val is Map && !controller.isClosed) {
-          val.forEach((_, item) {
-            if (item is Map) emitCandidate(Map<dynamic, dynamic>.from(item));
-          });
-        }
-      });
-
-      pollTimer = Timer.periodic(const Duration(milliseconds: 1000), (_) async {
-        if (controller.isClosed) return;
-        try {
-          final val = await getRest('konsultasi/$cId/webrtc/$bucket');
-          if (val is Map && !controller.isClosed) {
-            val.forEach((_, item) {
-              if (item is Map) emitCandidate(Map<dynamic, dynamic>.from(item));
-            });
-          }
-        } catch (_) {}
-      });
     }
 
     controller.onCancel = () {
@@ -531,6 +721,8 @@ class FirebaseRealtimeService {
     required String role,
     required bool audioEnabled,
     required bool videoEnabled,
+    List<String>? allConsultationIds,
+    String? partnerId,
   }) async {
     final cId = consultationId.toString();
     final roleKey = role.toLowerCase();
@@ -539,11 +731,30 @@ class FirebaseRealtimeService {
       'video_enabled': videoEnabled,
       'updated_at': DateTime.now().millisecondsSinceEpoch,
     };
-    await writeRest('konsultasi/$cId/webrtc/media_state/$roleKey', payload, method: 'PUT');
+
+    if (!_isTestEnv) {
+      try {
+        final channel = await resolveSignalingChannel(
+          cId,
+          allConsultationIds: allConsultationIds,
+          partnerId: partnerId,
+          myRole: roleKey,
+        );
+        await _pgSignaling.upsertSignal(
+          channel: channel,
+          signalType: 'media_state',
+          senderRole: roleKey,
+          payload: payload,
+          replacePerRole: true,
+        );
+      } catch (_) {}
+    }
+
+    unawaited(writeRest('konsultasi/$cId/webrtc/media_state/$roleKey', payload, method: 'PUT'));
     try {
       final db = _db;
       if (db != null) {
-        await db.ref('konsultasi/$cId/webrtc/media_state/$roleKey').set(payload);
+        unawaited(db.ref('konsultasi/$cId/webrtc/media_state/$roleKey').set(payload).catchError((_) {}));
       }
     } catch (_) {}
   }
@@ -552,6 +763,9 @@ class FirebaseRealtimeService {
   Stream<Map<String, dynamic>> listenPeerMediaState(
     dynamic consultationId, {
     required String partnerRole,
+    List<String>? allConsultationIds,
+    String? partnerId,
+    String? myRole,
   }) {
     final cId = consultationId.toString();
     final roleKey = partnerRole.toLowerCase();
@@ -570,6 +784,38 @@ class FirebaseRealtimeService {
       }
     }
 
+    if (!_isTestEnv) {
+      SignalingChannelInfo? resolvedChannel;
+
+      Future<void> pollOnce() async {
+        if (controller.isClosed) return;
+        try {
+          resolvedChannel ??= await resolveSignalingChannel(
+            cId,
+            allConsultationIds: allConsultationIds,
+            partnerId: partnerId,
+            myRole: myRole,
+          );
+          final pgRow = await _pgSignaling.fetchLatestSignal(
+            channelKey: resolvedChannel!.channelKey,
+            signalType: 'media_state',
+            senderRole: roleKey,
+          );
+          if (pgRow != null && pgRow['payload'] is Map && !controller.isClosed) {
+            emitMedia(Map<dynamic, dynamic>.from(pgRow['payload'] as Map));
+            return;
+          }
+
+          final val = await getRest('konsultasi/$cId/webrtc/media_state/$roleKey');
+          if (val is Map && !controller.isClosed) {
+            emitMedia(Map<dynamic, dynamic>.from(val));
+          }
+        } catch (_) {}
+      }
+
+      pollTimer = Timer.periodic(const Duration(milliseconds: 1100), (_) => pollOnce());
+    }
+
     final db = _db;
     if (db != null) {
       try {
@@ -583,18 +829,6 @@ class FirebaseRealtimeService {
       } catch (_) {}
     }
 
-    if (!_isTestEnv) {
-      pollTimer = Timer.periodic(const Duration(milliseconds: 1200), (_) async {
-        if (controller.isClosed) return;
-        try {
-          final val = await getRest('konsultasi/$cId/webrtc/media_state/$roleKey');
-          if (val is Map && !controller.isClosed) {
-            emitMedia(Map<dynamic, dynamic>.from(val));
-          }
-        } catch (_) {}
-      });
-    }
-
     controller.onCancel = () {
       nativeSub?.cancel();
       pollTimer?.cancel();
@@ -604,7 +838,7 @@ class FirebaseRealtimeService {
   }
 
   // =========================================================================
-  // 3. MUTATION METHODS (Dual Push: REST PUT + Native SDK)
+  // 3. MUTATION METHODS (Dual Push: Supabase PG Primary + Firebase RTDB Mirror)
   // =========================================================================
 
   /// Update status mengetik langsung ke Firebase RTDB
@@ -622,36 +856,88 @@ class FirebaseRealtimeService {
     }
   }
 
-  /// Update sinyal panggilan video langsung ke Firebase RTDB
-  Future<void> updateCallSignal(dynamic consultationId, CallSignalModel signal) async {
+  /// Update sinyal panggilan video (Primary: Supabase PG Canonical Channel + Secondary: Firebase RTDB)
+  Future<void> updateCallSignal(
+    dynamic consultationId,
+    CallSignalModel signal, {
+    List<String>? allConsultationIds,
+    String? partnerId,
+  }) async {
     final cId = consultationId.toString();
-    await writeRest('konsultasi/$cId/call_signaling', signal.toMap(), method: 'PUT');
+    final signalMap = signal.toMap();
+
+    if (!_isTestEnv) {
+      try {
+        final channel = await resolveSignalingChannel(
+          cId,
+          allConsultationIds: allConsultationIds,
+          partnerId: partnerId,
+          myRole: signal.callerRole,
+        );
+        await _pgSignaling.upsertSignal(
+          channel: channel,
+          signalType: 'call_status',
+          senderRole: signal.callerRole,
+          sessionId: signal.roomId,
+          payload: signalMap,
+        );
+      } catch (e) {
+        debugPrint('⚠️ updateCallSignal PG notice: $e');
+      }
+    }
+
+    unawaited(writeRest('konsultasi/$cId/call_signaling', signalMap, method: 'PUT'));
     try {
       final db = _db;
       if (db != null) {
-        await db.ref('konsultasi/$cId/call_signaling').set(signal.toMap());
+        unawaited(db.ref('konsultasi/$cId/call_signaling').set(signalMap).catchError((_) {}));
       }
-    } catch (e) {
-      debugPrint('⚠️ updateCallSignal native notice: $e');
-    }
+    } catch (_) {}
   }
 
-  /// Akhiri atau reset sinyal panggilan di Firebase RTDB
-  Future<void> clearCallSignal(dynamic consultationId) async {
+  /// Akhiri atau reset sinyal panggilan
+  Future<void> clearCallSignal(
+    dynamic consultationId, {
+    String? roomId,
+    String? myRole,
+    List<String>? allConsultationIds,
+    String? partnerId,
+  }) async {
     final cId = consultationId.toString();
     final payload = {
       'status': 'ended',
-      'timestamp': DateTime.now().millisecondsSinceEpoch ~/ 1000,
+      if (roomId != null && roomId.isNotEmpty) 'room_id': roomId,
+      if (myRole != null && myRole.isNotEmpty) 'caller_role': myRole,
+      'timestamp': DateTime.now().millisecondsSinceEpoch,
     };
-    await writeRest('konsultasi/$cId/call_signaling', payload, method: 'PATCH');
+
+    if (!_isTestEnv) {
+      try {
+        final channel = await resolveSignalingChannel(
+          cId,
+          allConsultationIds: allConsultationIds,
+          partnerId: partnerId,
+          myRole: myRole,
+        );
+        await _pgSignaling.upsertSignal(
+          channel: channel,
+          signalType: 'call_status',
+          senderRole: (myRole ?? 'system').toLowerCase(),
+          sessionId: roomId ?? '',
+          payload: payload,
+        );
+      } catch (e) {
+        debugPrint('⚠️ clearCallSignal PG notice: $e');
+      }
+    }
+
+    unawaited(writeRest('konsultasi/$cId/call_signaling', payload, method: 'PATCH'));
     try {
       final db = _db;
       if (db != null) {
-        await db.ref('konsultasi/$cId/call_signaling').update(payload);
+        unawaited(db.ref('konsultasi/$cId/call_signaling').update(payload).catchError((_) {}));
       }
-    } catch (e) {
-      debugPrint('⚠️ clearCallSignal native notice: $e');
-    }
+    } catch (_) {}
   }
 
   /// Push pesan chat langsung ke Firebase RTDB (Sesuai skema FirebaseService.php di backend)

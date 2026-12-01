@@ -9,6 +9,7 @@ import 'screens/pasien/obat/daftar_obat_screen.dart';
 import 'screens/pasien/widgets/pasien_bottom_navbar.dart';
 import 'widgets/giat_background.dart';
 import 'widgets/app_brand_title.dart';
+import 'services/global_call_coordinator.dart';
 import 'services/pasien_api_service.dart';
 import 'services/reminder_notification_service.dart';
 import 'services/storage_service.dart';
@@ -64,6 +65,7 @@ class _MasterLayoutState extends State<MasterLayout> {
     ReminderNotificationService.instance.notificationListVersion
         .addListener(_onNotificationListChanged);
     _fetchNotificationState();
+    GlobalCallCoordinator.instance.start(role: 'pasien');
   }
 
   void _onUnreadChanged() {

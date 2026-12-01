@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import '../models/user_model.dart';
 import 'api_client.dart';
+import 'global_call_coordinator.dart';
 import 'satusehat_service.dart';
 import 'storage_service.dart';
 import 'supabase_admin_service.dart';
@@ -473,6 +474,10 @@ class AuthService {
       }).timeout(const Duration(seconds: 3)).catchError((_) {
         return Response(requestOptions: RequestOptions(path: '/logout'));
       });
+    } catch (_) {}
+
+    try {
+      GlobalCallCoordinator.instance.stop();
     } catch (_) {}
 
     try {
