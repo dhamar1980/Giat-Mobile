@@ -39,6 +39,7 @@ class _ProfilePasienScreenState extends State<ProfilePasienScreen> {
 
   late String _nama;
   late String _email;
+  late String _nik;
   late String _tanggalLahir;
   late String _jenisKelamin;
   late String _golonganDarah;
@@ -90,6 +91,7 @@ class _ProfilePasienScreenState extends State<ProfilePasienScreen> {
         ? widget.userName
         : '';
     _email = '';
+    _nik = '';
     _tanggalLahir = '';
     _jenisKelamin = '';
     _golonganDarah = '';
@@ -133,6 +135,7 @@ class _ProfilePasienScreenState extends State<ProfilePasienScreen> {
         setState(() {
           if (user.nama.isNotEmpty) _nama = user.nama;
           if (user.email.isNotEmpty) _email = user.email;
+          if (user.nik != null && user.nik!.isNotEmpty) _nik = user.nik!;
           if (user.alamat != null && user.alamat!.isNotEmpty) _alamat = user.alamat!;
           if (user.jenisKelamin != null && user.jenisKelamin!.isNotEmpty) _jenisKelamin = user.jenisKelamin!;
           if (user.tanggalLahir != null && user.tanggalLahir!.isNotEmpty) {
@@ -154,6 +157,8 @@ class _ProfilePasienScreenState extends State<ProfilePasienScreen> {
         setState(() {
           if (d['nama'] != null && d['nama'].toString().isNotEmpty) _nama = d['nama'].toString();
           if (d['email'] != null && d['email'].toString().isNotEmpty) _email = d['email'].toString();
+          final fetchedNik = (d['nik'] ?? d['NIK'])?.toString().trim() ?? '';
+          if (fetchedNik.isNotEmpty) _nik = fetchedNik;
           if (d['alamat'] != null && d['alamat'].toString().isNotEmpty) _alamat = d['alamat'].toString();
           if (d['jenis_kelamin'] != null && d['jenis_kelamin'].toString().isNotEmpty) _jenisKelamin = d['jenis_kelamin'].toString();
           if (d['tanggal_lahir'] != null && d['tanggal_lahir'].toString().isNotEmpty) {
@@ -282,6 +287,7 @@ class _ProfilePasienScreenState extends State<ProfilePasienScreen> {
       MaterialPageRoute(
         builder: (_) => EditInformasiPribadiScreen(
           currentName: _nama,
+          currentNik: _nik,
           currentBirthDate: _tanggalLahir,
           currentGender: _jenisKelamin,
           currentAddress: _alamat,
@@ -294,6 +300,9 @@ class _ProfilePasienScreenState extends State<ProfilePasienScreen> {
       setState(() {
         if (result['name'] != null && result['name']!.isNotEmpty) {
           _nama = result['name']!;
+        }
+        if (result['nik'] != null) {
+          _nik = result['nik']!.trim();
         }
         if (result['birthDate'] != null && result['birthDate']!.isNotEmpty) {
           _tanggalLahir = TimeUtils.formatBirthDate(result['birthDate']!);
@@ -316,6 +325,8 @@ class _ProfilePasienScreenState extends State<ProfilePasienScreen> {
       final dbGender = _jenisKelamin == 'Perempuan' ? 'P' : (_jenisKelamin == 'Laki-laki' ? 'L' : _jenisKelamin);
       await PasienApiService().updateProfile({
         'nama': _nama,
+        if (_nik.isNotEmpty) 'nik': _nik,
+        if (_nik.isNotEmpty) 'NIK': _nik,
         'alamat': _alamat,
         'jenis_kelamin': dbGender,
         'tanggal_lahir': dbBirthDate,
@@ -334,7 +345,7 @@ class _ProfilePasienScreenState extends State<ProfilePasienScreen> {
             noHp: currentUser.noHp,
             alamat: _alamat,
             jenisKelamin: dbGender,
-            nik: currentUser.nik,
+            nik: _nik.isNotEmpty ? _nik : currentUser.nik,
             fotoProfile: currentUser.fotoProfile,
             firebaseUid: currentUser.firebaseUid,
             authProvider: currentUser.authProvider,
@@ -1410,6 +1421,12 @@ class _ProfilePasienScreenState extends State<ProfilePasienScreen> {
             padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 20),
             child: Column(
               children: [
+                _buildPersonalItem(
+                  icon: Icons.badge_outlined,
+                  label: 'NIK',
+                  value: _nik.isNotEmpty ? _nik : '-',
+                ),
+                const SizedBox(height: 16),
                 _buildPersonalItem(
                   icon: Icons.cake_outlined,
                   label: 'Tanggal Lahir',

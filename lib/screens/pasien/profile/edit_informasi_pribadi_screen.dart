@@ -12,6 +12,7 @@ import '../../../widgets/giat_real_map_widget.dart';
 
 class EditInformasiPribadiScreen extends StatefulWidget {
   final String currentName;
+  final String currentNik;
   final String currentBirthDate;
   final String currentGender;
   final String currentAddress;
@@ -20,6 +21,7 @@ class EditInformasiPribadiScreen extends StatefulWidget {
   const EditInformasiPribadiScreen({
     super.key,
     this.currentName = 'Sarah Amelia',
+    this.currentNik = '',
     this.currentBirthDate = '12 Mei 1985',
     this.currentGender = 'Perempuan',
     this.currentAddress = 'Jl. Kalimantan No. 37, Sumbersari, Jember',
@@ -37,6 +39,7 @@ class _EditInformasiPribadiScreenState
   static const _primaryGreen = Color(0xFF10B981);
 
   late final TextEditingController _nameCtrl;
+  late final TextEditingController _nikCtrl;
   late final TextEditingController _birthDateCtrl;
   late final TextEditingController _addressCtrl;
 
@@ -60,6 +63,7 @@ class _EditInformasiPribadiScreenState
   void initState() {
     super.initState();
     _nameCtrl = TextEditingController(text: widget.currentName);
+    _nikCtrl = TextEditingController(text: widget.currentNik);
     final initialBirthStr = TimeUtils.formatBirthDate(widget.currentBirthDate);
     _birthDateCtrl = TextEditingController(
       text: initialBirthStr != '-' ? initialBirthStr : widget.currentBirthDate,
@@ -83,6 +87,7 @@ class _EditInformasiPribadiScreenState
   @override
   void dispose() {
     _nameCtrl.dispose();
+    _nikCtrl.dispose();
     _birthDateCtrl.dispose();
     _addressCtrl.dispose();
     super.dispose();
@@ -126,6 +131,7 @@ class _EditInformasiPribadiScreenState
 
   void _handleSave() {
     final name = _nameCtrl.text.trim();
+    final nik = _nikCtrl.text.trim();
     final birthDate = _birthDateCtrl.text.trim();
     final address = _addressCtrl.text.trim();
 
@@ -146,6 +152,7 @@ class _EditInformasiPribadiScreenState
 
     Navigator.pop(context, {
       'name': name,
+      'nik': nik,
       'birthDate': birthDate,
       'gender': _selectedGender,
       'address': address.replaceAll(', ', '\n'),
@@ -350,6 +357,45 @@ class _EditInformasiPribadiScreenState
               fillColor: const Color(0xFFF8FAFC),
               contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
               suffixIcon: const Icon(Icons.edit_outlined, size: 19, color: Color(0xFF94A3B8)),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: const BorderSide(color: _primaryGreen, width: 1.6),
+              ),
+            ),
+          ),
+
+          const SizedBox(height: 14),
+
+          // NIK (16 Digit)
+          Text(
+            'NIK',
+            style: GoogleFonts.inter(
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              color: const Color(0xFF475569),
+            ),
+          ),
+          const SizedBox(height: 6),
+          TextField(
+            controller: _nikCtrl,
+            keyboardType: TextInputType.number,
+            maxLength: 16,
+            style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w600, color: const Color(0xFF0F172A)),
+            decoration: InputDecoration(
+              counterText: '',
+              hintText: 'Masukkan 16 digit NIK',
+              filled: true,
+              fillColor: const Color(0xFFF8FAFC),
+              contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              suffixIcon: const Icon(Icons.badge_outlined, size: 19, color: Color(0xFF94A3B8)),
               border: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(12),
                 borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
