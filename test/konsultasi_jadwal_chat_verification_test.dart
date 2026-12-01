@@ -59,6 +59,21 @@ void main() {
       expect(eval.pasienButtonLabel, 'Lihat Riwayat');
       expect(eval.dokterButtonLabel, 'Lihat Riwayat');
     });
+
+    test('Durasi default sesi konsultasi adalah 60 menit (1 jam) termasuk tengah malam', () {
+      expect(TimeUtils.formatScheduleRange('00.00'), '00.00 – 01.00 WIB (60 Menit)');
+      expect(TimeUtils.formatScheduleRange('23.00'), '23.00 – 00.00 WIB (60 Menit)');
+
+      final evalMidnight = TimeUtils.evaluateConsultationSchedule(
+        tanggalKonsultasi: '2026-12-02',
+        jamMulai: '00:00',
+        status: 'berlangsung',
+        referenceNow: DateTime(2026, 12, 2, 0, 45),
+      );
+      expect(evalMidnight.phase, ConsultationSchedulePhase.active);
+      expect(evalMidnight.isChatLocked, isFalse);
+      expect(evalMidnight.formattedTimeRange, '00:00 – 01:00 WIB');
+    });
   });
 
   group('2. Pasien: 1 Card per Dokter & Tombol Sesuai Jadwal', () {

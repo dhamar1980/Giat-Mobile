@@ -534,29 +534,42 @@ class _KonsultasiChatScreenState extends State<KonsultasiChatScreen> {
           final js = konsultasi['jam_selesai']?.toString();
           final st = (konsultasi['status'] ?? konsultasi['status_konsultasi'])?.toString();
           final rawAllIds = (konsultasi['all_consultation_ids'] ?? '').toString();
+          final incomingEval = TimeUtils.evaluateConsultationSchedule(
+            tanggalKonsultasi: tgl,
+            jamMulai: jm,
+            jamSelesai: js,
+            status: st,
+          );
+          final shouldApplySchedule = (latestId == null ||
+                  latestId.isEmpty ||
+                  latestId == _activeConsultationId) ||
+              !incomingEval.isCompleted ||
+              _scheduleEvaluation.isCompleted;
           bool scheduleUpdated = false;
-          if (latestId != null && latestId.isNotEmpty && latestId != _activeConsultationId) {
-            _activeConsultationId = latestId;
-            if (!_allConsultationIds.contains(latestId)) {
-              _allConsultationIds.add(latestId);
+          if (shouldApplySchedule) {
+            if (latestId != null && latestId.isNotEmpty && latestId != _activeConsultationId) {
+              _activeConsultationId = latestId;
+              if (!_allConsultationIds.contains(latestId)) {
+                _allConsultationIds.add(latestId);
+              }
+              scheduleUpdated = true;
             }
-            scheduleUpdated = true;
-          }
-          if (tgl != null && tgl.trim().isNotEmpty && tgl != _scheduledDate) {
-            _scheduledDate = tgl;
-            scheduleUpdated = true;
-          }
-          if (jm != null && jm.trim().isNotEmpty && jm != _scheduledTime) {
-            _scheduledTime = jm;
-            scheduleUpdated = true;
-          }
-          if (js != null && js.trim().isNotEmpty && js != _scheduledEndTime) {
-            _scheduledEndTime = js;
-            scheduleUpdated = true;
-          }
-          if (st != null && st.trim().isNotEmpty && st != _consultationStatus) {
-            _consultationStatus = st;
-            scheduleUpdated = true;
+            if (tgl != null && tgl.trim().isNotEmpty && tgl != _scheduledDate) {
+              _scheduledDate = tgl;
+              scheduleUpdated = true;
+            }
+            if (jm != null && jm.trim().isNotEmpty && jm != _scheduledTime) {
+              _scheduledTime = jm;
+              scheduleUpdated = true;
+            }
+            if (js != null && js.trim().isNotEmpty && js != _scheduledEndTime) {
+              _scheduledEndTime = js;
+              scheduleUpdated = true;
+            }
+            if (st != null && st.trim().isNotEmpty && st != _consultationStatus) {
+              _consultationStatus = st;
+              scheduleUpdated = true;
+            }
           }
           if (rawAllIds.isNotEmpty) {
             bool addedNewId = false;

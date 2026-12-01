@@ -262,7 +262,7 @@ class _JadwalkanKonsultasiScreenState extends State<JadwalkanKonsultasiScreen> {
   bool _isTimePastNow(DateTime now, int slotHour, int slotMinute) {
     final slotEndDt =
         DateTime(now.year, now.month, now.day, slotHour, slotMinute)
-            .add(const Duration(minutes: 30));
+            .add(const Duration(minutes: 60));
     return now.isAfter(slotEndDt);
   }
 
@@ -387,7 +387,7 @@ class _JadwalkanKonsultasiScreenState extends State<JadwalkanKonsultasiScreen> {
 
   String _formatTimeRange(String startTime) {
     if (startTime.trim().isEmpty) return 'Tidak ada jadwal tersedia';
-    return TimeUtils.formatScheduleRange(startTime, durationMinutes: 30);
+    return TimeUtils.formatScheduleRange(startTime, durationMinutes: 60);
   }
 
   bool get _hasAvailableSelection {
@@ -766,7 +766,7 @@ class _JadwalkanKonsultasiScreenState extends State<JadwalkanKonsultasiScreen> {
                           ),
                         ),
                         TextSpan(
-                          text: ' / 30 mnt',
+                          text: ' / 60 mnt',
                           style: GoogleFonts.inter(
                             fontSize: 12,
                             fontWeight: FontWeight.w500,

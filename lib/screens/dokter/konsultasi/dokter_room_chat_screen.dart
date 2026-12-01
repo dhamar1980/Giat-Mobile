@@ -226,23 +226,36 @@ class _DokterRoomChatScreenState extends State<DokterRoomChatScreen> {
           final js = schedInfo['jam_selesai']?.toString();
           final st = (schedInfo['status'] ?? schedInfo['status_konsultasi'])?.toString();
           final rawAllIds = (schedInfo['all_consultation_ids'] ?? '').toString();
-          if (latestId != null && latestId.isNotEmpty && latestId != _activeConsultationId) {
-            _activeConsultationId = latestId;
-            if (!_allConsultationIds.contains(latestId)) {
-              _allConsultationIds.add(latestId);
+          final incomingEval = TimeUtils.evaluateConsultationSchedule(
+            tanggalKonsultasi: tgl,
+            jamMulai: jm,
+            jamSelesai: js,
+            status: st,
+          );
+          final shouldApplySchedule = (latestId == null ||
+                  latestId.isEmpty ||
+                  latestId == _activeConsultationId) ||
+              !incomingEval.isCompleted ||
+              _scheduleEvaluation.isCompleted;
+          if (shouldApplySchedule) {
+            if (latestId != null && latestId.isNotEmpty && latestId != _activeConsultationId) {
+              _activeConsultationId = latestId;
+              if (!_allConsultationIds.contains(latestId)) {
+                _allConsultationIds.add(latestId);
+              }
             }
-          }
-          if (tgl != null && tgl.trim().isNotEmpty) {
-            _scheduledDate = tgl;
-          }
-          if (jm != null && jm.trim().isNotEmpty) {
-            _scheduledTime = jm;
-          }
-          if (js != null && js.trim().isNotEmpty) {
-            _scheduledEndTime = js;
-          }
-          if (st != null && st.trim().isNotEmpty) {
-            _consultationStatus = st;
+            if (tgl != null && tgl.trim().isNotEmpty) {
+              _scheduledDate = tgl;
+            }
+            if (jm != null && jm.trim().isNotEmpty) {
+              _scheduledTime = jm;
+            }
+            if (js != null && js.trim().isNotEmpty) {
+              _scheduledEndTime = js;
+            }
+            if (st != null && st.trim().isNotEmpty) {
+              _consultationStatus = st;
+            }
           }
           if (rawAllIds.isNotEmpty) {
             for (final part in rawAllIds.split(',')) {

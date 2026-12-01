@@ -4002,15 +4002,44 @@ class SupabaseAdminService {
         )
       ORDER BY
         CASE
-          WHEN LOWER(TRIM(COALESCE(k.status, ''))) IN ('berlangsung', 'aktif')
-               AND (k.tanggal_konsultasi IS NULL OR k.tanggal_konsultasi = CURRENT_DATE)
-               AND (k.jam_selesai IS NULL OR k.jam_selesai >= (CURRENT_TIME AT TIME ZONE 'Asia/Jakarta')::time)
+          WHEN TRIM(k.id) = @consId
+               AND LOWER(TRIM(COALESCE(k.status, ''))) NOT IN ('selesai', 'dibatalkan', 'cancelled', 'batal')
+               AND (
+                 k.tanggal_konsultasi IS NULL
+                 OR (
+                   k.tanggal_konsultasi + CASE
+                     WHEN k.jam_selesai IS NOT NULL AND k.jam_mulai IS NOT NULL AND k.jam_selesai <= k.jam_mulai
+                       THEN k.jam_selesai + INTERVAL '1 day'
+                     ELSE COALESCE(k.jam_selesai, COALESCE(k.jam_mulai, TIME '23:59:59') + INTERVAL '60 minutes')
+                   END
+                 ) >= (NOW() AT TIME ZONE 'Asia/Jakarta')
+               )
             THEN 0
-          WHEN LOWER(TRIM(COALESCE(k.status, ''))) = 'terjadwal'
-               AND (k.tanggal_konsultasi IS NULL OR k.tanggal_konsultasi >= CURRENT_DATE)
+          WHEN LOWER(TRIM(COALESCE(k.status, ''))) NOT IN ('selesai', 'dibatalkan', 'cancelled', 'batal', 'menunggu_pembayaran')
+               AND LOWER(TRIM(COALESCE(kp.status_bayar, 'lunas'))) IN ('lunas', 'settlement', 'capture', 'paid', 'success')
+               AND k.tanggal_konsultasi IS NOT NULL
+               AND (k.tanggal_konsultasi + COALESCE(k.jam_mulai, TIME '00:00:00')) <= (NOW() AT TIME ZONE 'Asia/Jakarta')
+               AND (
+                 k.tanggal_konsultasi + CASE
+                   WHEN k.jam_selesai IS NOT NULL AND k.jam_mulai IS NOT NULL AND k.jam_selesai <= k.jam_mulai
+                     THEN k.jam_selesai + INTERVAL '1 day'
+                   ELSE COALESCE(k.jam_selesai, COALESCE(k.jam_mulai, TIME '23:59:59') + INTERVAL '60 minutes')
+                 END
+               ) >= (NOW() AT TIME ZONE 'Asia/Jakarta')
             THEN 1
-          WHEN TRIM(k.id) = @consId THEN 2
-          ELSE 3
+          WHEN LOWER(TRIM(COALESCE(k.status, ''))) NOT IN ('selesai', 'dibatalkan', 'cancelled', 'batal', 'menunggu_pembayaran')
+               AND LOWER(TRIM(COALESCE(kp.status_bayar, 'lunas'))) IN ('lunas', 'settlement', 'capture', 'paid', 'success')
+               AND k.tanggal_konsultasi IS NOT NULL
+               AND (
+                 k.tanggal_konsultasi + CASE
+                   WHEN k.jam_selesai IS NOT NULL AND k.jam_mulai IS NOT NULL AND k.jam_selesai <= k.jam_mulai
+                     THEN k.jam_selesai + INTERVAL '1 day'
+                   ELSE COALESCE(k.jam_selesai, COALESCE(k.jam_mulai, TIME '23:59:59') + INTERVAL '60 minutes')
+                 END
+               ) >= (NOW() AT TIME ZONE 'Asia/Jakarta')
+            THEN 2
+          WHEN TRIM(k.id) = @consId THEN 3
+          ELSE 4
         END,
         COALESCE(k.updated_at, k.created_at) DESC
       LIMIT 1

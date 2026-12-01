@@ -621,7 +621,7 @@ class _DokterEditInformasiScreenState extends State<DokterEditInformasiScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _buildFieldLabel('Biaya Konsultasi (per sesi 30 menit)'),
+          _buildFieldLabel('Biaya Konsultasi (per sesi 60 menit)'),
           TextField(
             controller: _feeCtrl,
             keyboardType: TextInputType.number,

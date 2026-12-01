@@ -531,8 +531,8 @@ class TimeUtils {
   }
 
   /// Format rentang jadwal dokter sesuai zona waktu
-  /// Contoh: "14.00 – 14.30 WITA (30 Menit)"
-  static String formatScheduleRange(String startTime, {int durationMinutes = 30}) {
+  /// Contoh: "14.00 – 15.00 WIB (60 Menit)"
+  static String formatScheduleRange(String startTime, {int durationMinutes = 60}) {
     final parts = startTime.split(RegExp(r'[:.]'));
     if (parts.length >= 2) {
       int hour = int.tryParse(parts[0]) ?? 14;
@@ -540,14 +540,14 @@ class TimeUtils {
       int endMinute = minute + durationMinutes;
       int endHour = hour;
       if (endMinute >= 60) {
-        endHour += endMinute ~/ 60;
+        endHour = (endHour + (endMinute ~/ 60)) % 24;
         endMinute = endMinute % 60;
       }
       final endHourStr = endHour.toString().padLeft(2, '0');
       final endMinStr = endMinute.toString().padLeft(2, '0');
       return '$startTime – $endHourStr.$endMinStr ${getTimeZoneName()} ($durationMinutes Menit)';
     }
-    return '$startTime – 14.30 ${getTimeZoneName()} ($durationMinutes Menit)';
+    return '$startTime – 15.00 ${getTimeZoneName()} ($durationMinutes Menit)';
   }
 
   /// Membersihkan input waktu dari PostgreSQL driver (misal: 'Time(10:26:16.000)', '10:26:16', '10:26', DateTime, dll)
@@ -604,7 +604,7 @@ class TimeUtils {
     dynamic jamMulai,
     dynamic jamSelesai,
     dynamic status,
-    int defaultDurationMinutes = 30,
+    int defaultDurationMinutes = 60,
     DateTime? referenceNow,
   }) {
     final now = referenceNow ?? DateTime.now();
@@ -714,13 +714,16 @@ class TimeUtils {
         startMin.clamp(0, 59),
       );
       if (endHour != null && endMin != null) {
-        final candidateEnd = DateTime(
+        var candidateEnd = DateTime(
           parsedDate.year,
           parsedDate.month,
           parsedDate.day,
           endHour.clamp(0, 23),
           endMin.clamp(0, 59),
         );
+        if (!candidateEnd.isAfter(startDateTime) && endHour == 0 && endMin == 0) {
+          candidateEnd = candidateEnd.add(const Duration(days: 1));
+        }
         if (candidateEnd.isAfter(startDateTime)) {
           endDateTime = candidateEnd;
         }
