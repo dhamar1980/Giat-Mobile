@@ -29,11 +29,21 @@ class GlobalCallCoordinator {
   Timer? _pollTimer;
   String? _myRole;
   String? _resolvedUserId;
+  bool _isChecking = false;
   bool _isDialogShowing = false;
   bool _isInVideoCall = false;
   String? _activeChatChannelKey;
+  String? _activePartnerId;
+  String? _activePartnerName;
+  String? _activePartnerSpecialty;
+  String? _activePartnerAvatarUrl;
+  List<String>? _activeAllConsultationIds;
   String? _activeDialogSessionId;
+  BuildContext? _activeDialogContext;
   final Set<String> _handledSessionIds = {};
+
+  bool get isInVideoCall => _isInVideoCall;
+  bool get isDialogShowing => _isDialogShowing;
 
   void setInVideoCall(bool value) {
     _isInVideoCall = value;
@@ -50,13 +60,30 @@ class GlobalCallCoordinator {
     return _handledSessionIds.contains(sessionId.trim());
   }
 
-  void registerActiveChatChannel(String? channelKey) {
+  void registerActiveChatChannel(
+    String? channelKey, {
+    String? partnerId,
+    String? partnerName,
+    String? partnerSpecialty,
+    String? partnerAvatarUrl,
+    List<String>? allConsultationIds,
+  }) {
     _activeChatChannelKey = channelKey;
+    _activePartnerId = partnerId;
+    _activePartnerName = partnerName;
+    _activePartnerSpecialty = partnerSpecialty;
+    _activePartnerAvatarUrl = partnerAvatarUrl;
+    _activeAllConsultationIds = allConsultationIds;
   }
 
   void unregisterActiveChatChannel(String? channelKey) {
     if (channelKey == null || _activeChatChannelKey == channelKey) {
       _activeChatChannelKey = null;
+      _activePartnerId = null;
+      _activePartnerName = null;
+      _activePartnerSpecialty = null;
+      _activePartnerAvatarUrl = null;
+      _activeAllConsultationIds = null;
     }
   }
 
@@ -71,7 +98,7 @@ class GlobalCallCoordinator {
     _myRole = cleanRole;
     _resolvedUserId = null;
 
-    _pollTimer = Timer.periodic(const Duration(milliseconds: 1400), (_) {
+    _pollTimer = Timer.periodic(const Duration(milliseconds: 700), (_) {
       _checkIncomingCall();
     });
     unawaited(_checkIncomingCall());
@@ -82,9 +109,16 @@ class GlobalCallCoordinator {
     _pollTimer = null;
     _myRole = null;
     _resolvedUserId = null;
+    _isChecking = false;
     _activeChatChannelKey = null;
+    _activePartnerId = null;
+    _activePartnerName = null;
+    _activePartnerSpecialty = null;
+    _activePartnerAvatarUrl = null;
+    _activeAllConsultationIds = null;
     _isDialogShowing = false;
     _activeDialogSessionId = null;
+    _activeDialogContext = null;
   }
 
   Future<String?> _ensureUserId() async {
@@ -106,59 +140,104 @@ class GlobalCallCoordinator {
   }
 
   Future<void> _checkIncomingCall() async {
-    if (_isTest || _myRole == null || _isInVideoCall) return;
+    if (_isTest || _isChecking || _myRole == null || _isInVideoCall) return;
+    _isChecking = true;
 
-    final uid = await _ensureUserId();
-    if (uid == null || uid.isEmpty) return;
+    try {
+      final uid = await _ensureUserId();
+      if (uid == null || uid.isEmpty) return;
 
-    final row = await SupabaseSignalingService.instance.fetchIncomingCallForUser(
-      myRole: _myRole!,
-      myUserId: uid,
-    );
-    if (row == null) {
-      _dismissStaleDialogIfNeeded(null);
-      return;
+      final row = await SupabaseSignalingService.instance.fetchIncomingCallForUser(
+        myRole: _myRole!,
+        myUserId: uid,
+      );
+      if (row == null) {
+        _dismissStaleDialogIfNeeded(null);
+        return;
+      }
+
+      final channelKey = (row['channel_key'] ?? '').toString();
+      final consultationId = (row['id_konsultasi'] ?? '').toString();
+      final payload = row['payload'] is Map
+          ? Map<String, dynamic>.from(row['payload'] as Map)
+          : <String, dynamic>{};
+
+      final signal = CallSignalModel.fromMap(payload);
+      final isDokter = _myRole == 'dokter';
+      final partnerId = isDokter
+          ? (row['id_pasien'] ?? '').toString()
+          : (row['id_dokter'] ?? '').toString();
+
+      handleRealtimeSignal(
+        signal: signal,
+        consultationId: consultationId,
+        channelKey: channelKey,
+        partnerId: partnerId,
+        myRole: _myRole,
+      );
+    } finally {
+      _isChecking = false;
     }
+  }
 
-    final channelKey = (row['channel_key'] ?? '').toString();
-    final consultationId = (row['id_konsultasi'] ?? '').toString();
-    final payload = row['payload'] is Map
-        ? Map<String, dynamic>.from(row['payload'] as Map)
-        : <String, dynamic>{};
+  /// Single unified entry point for presenting & dismissing incoming call dialogs.
+  /// Both the global 700ms poll and any active chat-room stream funnel through here,
+  /// ensuring at most one dialog can ever appear across the entire app.
+  void handleRealtimeSignal({
+    required CallSignalModel signal,
+    required String consultationId,
+    String? channelKey,
+    String? partnerId,
+    String? myRole,
+    BuildContext? fallbackContext,
+  }) {
+    final effectiveRole = (myRole ?? _myRole ?? '').toLowerCase().trim();
+    if (effectiveRole != 'pasien' && effectiveRole != 'dokter') return;
+    _myRole ??= effectiveRole;
 
-    final signal = CallSignalModel.fromMap(payload);
     final status = signal.status.toLowerCase();
     final sessionId = signal.roomId.isNotEmpty
         ? signal.roomId
-        : (row['session_id'] ?? '').toString();
+        : 'giat-webrtc-$consultationId';
 
     if (status == 'ended' || status == 'rejected') {
+      if (sessionId.isNotEmpty) {
+        _handledSessionIds.add(sessionId);
+      }
       _dismissStaleDialogIfNeeded(sessionId);
       return;
     }
 
     if (status != 'ringing') return;
 
-    // Jika room chat untuk pasangan ini sedang aktif terbuka, biarkan room chat yang menampilkan modal
-    if (_activeChatChannelKey != null && _activeChatChannelKey == channelKey) {
-      return;
-    }
+    // Abaikan panggilan keluar milik sendiri
+    final callerRole = signal.callerRole.toLowerCase().trim();
+    if (callerRole == effectiveRole) return;
+
     if (_isDialogShowing || _isInVideoCall) return;
-    if (sessionId.isNotEmpty && _handledSessionIds.contains(sessionId)) {
-      return;
-    }
+    if (_handledSessionIds.contains(sessionId)) return;
 
     final navState = NavigationService.navigatorKey.currentState;
-    final ctx = navState?.overlay?.context ?? NavigationService.currentContext;
+    final ctx = navState?.overlay?.context ??
+        NavigationService.currentContext ??
+        fallbackContext;
     if (ctx == null || !ctx.mounted) return;
+
+    final matchesActiveChat = _activeChatChannelKey != null &&
+        channelKey != null &&
+        _activeChatChannelKey == channelKey;
 
     _showGlobalIncomingDialog(
       ctx: ctx,
       signal: signal,
       consultationId: consultationId,
-      channelKey: channelKey,
-      idPasien: (row['id_pasien'] ?? '').toString(),
-      idDokter: (row['id_dokter'] ?? '').toString(),
+      sessionId: sessionId,
+      isDokter: effectiveRole == 'dokter',
+      partnerId: partnerId ?? (matchesActiveChat ? (_activePartnerId ?? '') : ''),
+      partnerNameHint: matchesActiveChat ? _activePartnerName : null,
+      partnerSpecialtyHint: matchesActiveChat ? _activePartnerSpecialty : null,
+      partnerAvatarHint: matchesActiveChat ? _activePartnerAvatarUrl : null,
+      allConsultationIds: matchesActiveChat ? _activeAllConsultationIds : null,
     );
   }
 
@@ -172,11 +251,15 @@ class GlobalCallCoordinator {
       return;
     }
     RingtonePlayer().stop();
-    final nav = NavigationService.navigatorKey.currentState;
-    if (nav != null && nav.canPop()) {
-      _isDialogShowing = false;
-      _activeDialogSessionId = null;
-      nav.pop();
+    final dCtx = _activeDialogContext;
+    _isDialogShowing = false;
+    _activeDialogSessionId = null;
+    _activeDialogContext = null;
+    if (dCtx != null && dCtx.mounted) {
+      final nav = Navigator.maybeOf(dCtx);
+      if (nav != null && nav.canPop()) {
+        nav.pop();
+      }
     }
   }
 
@@ -184,108 +267,144 @@ class GlobalCallCoordinator {
     required BuildContext ctx,
     required CallSignalModel signal,
     required String consultationId,
-    required String channelKey,
-    required String idPasien,
-    required String idDokter,
+    required String sessionId,
+    required bool isDokter,
+    required String partnerId,
+    String? partnerNameHint,
+    String? partnerSpecialtyHint,
+    String? partnerAvatarHint,
+    List<String>? allConsultationIds,
   }) {
-    final sessionId = signal.roomId.isNotEmpty
-        ? signal.roomId
-        : 'giat-webrtc-$consultationId';
     _isDialogShowing = true;
     _activeDialogSessionId = sessionId;
+    _handledSessionIds.add(sessionId);
     RingtonePlayer().playRingtone();
 
-    final isDokter = _myRole == 'dokter';
-    final partnerId = isDokter ? idPasien : idDokter;
     final callerName = signal.callerName.isNotEmpty
         ? signal.callerName
-        : (isDokter ? 'Pasien GIAT' : 'Dokter GIAT');
+        : (partnerNameHint != null && partnerNameHint.isNotEmpty)
+            ? partnerNameHint
+            : (isDokter ? 'Pasien GIAT' : 'Dokter GIAT');
+
+    final callerRoleLabel = isDokter
+        ? 'Pasien GIAT'
+        : (partnerSpecialtyHint != null && partnerSpecialtyHint.isNotEmpty
+            ? partnerSpecialtyHint
+            : 'Dokter Konsultasi GIAT');
+
+    final callerAvatar = partnerAvatarHint ?? '';
 
     showDialog(
       context: ctx,
       barrierDismissible: false,
-      builder: (dialogCtx) => IncomingCallDialog(
-        callerName: callerName,
-        callerRole: isDokter ? 'Pasien GIAT' : 'Dokter Konsultasi GIAT',
-        onReject: () async {
-          RingtonePlayer().stop();
-          _isDialogShowing = false;
-          _activeDialogSessionId = null;
-          _handledSessionIds.add(sessionId);
-          Navigator.of(dialogCtx).pop();
+      builder: (dialogCtx) {
+        _activeDialogContext = dialogCtx;
+        return IncomingCallDialog(
+          callerName: callerName,
+          callerRole: callerRoleLabel,
+          callerAvatar: callerAvatar,
+          onReject: () async {
+            RingtonePlayer().stop();
+            _isDialogShowing = false;
+            _activeDialogSessionId = null;
+            _activeDialogContext = null;
+            _handledSessionIds.add(sessionId);
+            if (dialogCtx.mounted && Navigator.of(dialogCtx).canPop()) {
+              Navigator.of(dialogCtx).pop();
+            }
 
-          final user = await StorageService().getUser();
-          unawaited(KonsultasiApiService().respondCallSignal(consultationId, 'reject'));
-          await FirebaseRealtimeService().updateCallSignal(
-            consultationId,
-            CallSignalModel(
-              status: 'rejected',
-              callerId: user?.id ?? '',
-              callerName: user?.nama ?? (isDokter ? 'Dokter' : 'Pasien'),
-              callerRole: _myRole ?? 'dokter',
-              roomId: sessionId,
-            ),
-            partnerId: partnerId,
-          );
-        },
-        onAccept: () async {
-          RingtonePlayer().stop();
-          _isDialogShowing = false;
-          _activeDialogSessionId = null;
-          _handledSessionIds.add(sessionId);
-          Navigator.of(dialogCtx).pop();
-
-          final user = await StorageService().getUser();
-          unawaited(KonsultasiApiService().respondCallSignal(consultationId, 'accept'));
-          await FirebaseRealtimeService().updateCallSignal(
-            consultationId,
-            CallSignalModel(
-              status: 'accepted',
-              callerId: user?.id ?? '',
-              callerName: user?.nama ?? (isDokter ? 'Dokter GIAT' : 'Pasien GIAT'),
-              callerRole: _myRole ?? 'dokter',
-              roomId: sessionId,
-            ),
-            partnerId: partnerId,
-          );
-
-          final nav = NavigationService.navigatorKey.currentState;
-          if (nav == null) return;
-
-          _isInVideoCall = true;
-          if (isDokter) {
-            await nav.push(
-              MaterialPageRoute(
-                builder: (_) => DokterVideoCallScreen(
-                  patientName: callerName,
-                  specialty: DokterProfileState.instance.specialty,
-                  consultationId: consultationId,
-                  isCaller: false,
-                  roomId: sessionId,
-                  partnerId: partnerId,
-                ),
+            final user = await StorageService().getUser();
+            unawaited(KonsultasiApiService().respondCallSignal(consultationId, 'reject'));
+            await FirebaseRealtimeService().updateCallSignal(
+              consultationId,
+              CallSignalModel(
+                status: 'rejected',
+                callerId: user?.id ?? '',
+                callerName: user?.nama ?? (isDokter ? 'Dokter' : 'Pasien'),
+                callerRole: _myRole ?? 'dokter',
+                roomId: sessionId,
               ),
+              allConsultationIds: allConsultationIds,
+              partnerId: partnerId.isNotEmpty ? partnerId : null,
             );
-          } else {
-            await nav.push(
-              MaterialPageRoute(
-                builder: (_) => KonsultasiVideoCallScreen(
-                  doctorName: callerName,
-                  specialty: 'Dokter Konsultasi GIAT',
-                  consultationId: consultationId,
-                  isCaller: false,
+          },
+          onAccept: () async {
+            RingtonePlayer().stop();
+            _isDialogShowing = false;
+            _isInVideoCall = true;
+            _activeDialogSessionId = null;
+            _activeDialogContext = null;
+            _handledSessionIds.add(sessionId);
+            if (dialogCtx.mounted && Navigator.of(dialogCtx).canPop()) {
+              Navigator.of(dialogCtx).pop();
+            }
+
+            final nav = NavigationService.navigatorKey.currentState ??
+                Navigator.maybeOf(ctx);
+            if (nav == null) {
+              _isInVideoCall = false;
+              return;
+            }
+
+            unawaited(() async {
+              final user = await StorageService().getUser();
+              unawaited(KonsultasiApiService().respondCallSignal(consultationId, 'accept'));
+              await FirebaseRealtimeService().updateCallSignal(
+                consultationId,
+                CallSignalModel(
+                  status: 'accepted',
+                  callerId: user?.id ?? '',
+                  callerName: user?.nama ?? (isDokter ? 'Dokter GIAT' : 'Pasien GIAT'),
+                  callerRole: _myRole ?? 'dokter',
                   roomId: sessionId,
-                  partnerId: partnerId,
                 ),
-              ),
-            );
-          }
-          _isInVideoCall = false;
-        },
-      ),
+                allConsultationIds: allConsultationIds,
+                partnerId: partnerId.isNotEmpty ? partnerId : null,
+              );
+            }());
+
+            try {
+              if (isDokter) {
+                await nav.push(
+                  MaterialPageRoute(
+                    builder: (_) => DokterVideoCallScreen(
+                      patientName: callerName,
+                      specialty: DokterProfileState.instance.specialty,
+                      patientAvatarUrl: callerAvatar,
+                      consultationId: consultationId,
+                      isCaller: false,
+                      roomId: sessionId,
+                      allConsultationIds: allConsultationIds,
+                      partnerId: partnerId.isNotEmpty ? partnerId : null,
+                    ),
+                  ),
+                );
+              } else {
+                await nav.push(
+                  MaterialPageRoute(
+                    builder: (_) => KonsultasiVideoCallScreen(
+                      doctorName: callerName,
+                      specialty: callerRoleLabel,
+                      avatarUrl: callerAvatar,
+                      consultationId: consultationId,
+                      isCaller: false,
+                      roomId: sessionId,
+                      allConsultationIds: allConsultationIds,
+                      partnerId: partnerId.isNotEmpty ? partnerId : null,
+                    ),
+                  ),
+                );
+              }
+            } finally {
+              _isInVideoCall = false;
+            }
+          },
+        );
+      },
     ).then((_) {
       _isDialogShowing = false;
       _activeDialogSessionId = null;
+      _activeDialogContext = null;
     });
   }
 }

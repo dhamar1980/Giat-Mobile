@@ -415,19 +415,88 @@ class SupabaseSignalingService {
     }
   }
 
-  Future<void> clearWebRtcNegotiation(SignalingChannelInfo channel) async {
+  Future<void> clearWebRtcNegotiation(
+    SignalingChannelInfo channel, {
+    String? sessionId,
+  }) async {
     if (_isTest || kIsWeb) return;
     try {
-      await _exec(
-        '''
-        DELETE FROM konsultasi_webrtc_signals
-        WHERE channel_key = @ck
-          AND signal_type IN ('offer', 'answer', 'candidate', 'media_state')
-        ''',
-        parameters: {'ck': channel.channelKey},
-      );
+      final sid = (sessionId ?? '').trim();
+      if (sid.isNotEmpty) {
+        await _exec(
+          '''
+          DELETE FROM konsultasi_webrtc_signals
+          WHERE channel_key = @ck
+            AND signal_type IN ('offer', 'answer', 'candidate', 'media_state')
+            AND (session_id = @sid OR session_id = '')
+          ''',
+          parameters: {'ck': channel.channelKey, 'sid': sid},
+        );
+      } else {
+        await _exec(
+          '''
+          DELETE FROM konsultasi_webrtc_signals
+          WHERE channel_key = @ck
+            AND signal_type IN ('offer', 'answer', 'candidate', 'media_state')
+          ''',
+          parameters: {'ck': channel.channelKey},
+        );
+      }
     } catch (e) {
       debugPrint('⚠️ clearWebRtcNegotiation error: $e');
+    }
+  }
+
+  /// Marks `call_status` as ended ONLY if the latest `call_status` on the channel
+  /// still belongs to `sessionId` (or if `sessionId` is empty). This guarantees
+  /// delayed cleanup from Call #1 can never overwrite Call #2's `ringing`/`accepted`.
+  Future<bool> clearCallStatusIfSession({
+    required SignalingChannelInfo channel,
+    required String senderRole,
+    required String sessionId,
+    required Map<String, dynamic> payload,
+  }) async {
+    if (_isTest || kIsWeb) return true;
+    try {
+      final sid = sessionId.trim();
+      final jsonStr = jsonEncode(payload);
+      await _exec(
+        '''
+        WITH newest AS (
+          SELECT session_id
+          FROM konsultasi_webrtc_signals
+          WHERE channel_key = @ck
+            AND signal_type = 'call_status'
+          ORDER BY id DESC
+          LIMIT 1
+        ),
+        del AS (
+          DELETE FROM konsultasi_webrtc_signals
+          WHERE channel_key = @ck
+            AND signal_type = 'call_status'
+            AND (@sid = '' OR session_id = @sid OR session_id = '')
+        )
+        INSERT INTO konsultasi_webrtc_signals
+          (channel_key, id_konsultasi, id_pasien, id_dokter, signal_type, sender_role, session_id, payload, created_at, updated_at)
+        SELECT @ck, @cid, @pid, @did, 'call_status', @sr, @sid, @payload::jsonb, NOW(), NOW()
+        WHERE @sid = ''
+           OR NOT EXISTS (SELECT 1 FROM newest)
+           OR EXISTS (SELECT 1 FROM newest WHERE session_id = @sid OR session_id = '')
+        ''',
+        parameters: {
+          'ck': channel.channelKey,
+          'cid': channel.consultationId,
+          'pid': channel.idPasien,
+          'did': channel.idDokter,
+          'sr': senderRole.toLowerCase(),
+          'sid': sid,
+          'payload': jsonStr,
+        },
+      );
+      return true;
+    } catch (e) {
+      debugPrint('⚠️ clearCallStatusIfSession error: $e');
+      return false;
     }
   }
 
@@ -482,9 +551,11 @@ class SupabaseSignalingService {
     required String channelKey,
     required String senderRole,
     int afterId = 0,
+    String? sessionId,
   }) async {
     if (_isTest || kIsWeb) return [];
     try {
+      final sid = (sessionId ?? '').trim();
       final rows = await _exec(
         '''
         SELECT id, session_id, payload
@@ -493,6 +564,7 @@ class SupabaseSignalingService {
           AND signal_type = 'candidate'
           AND sender_role = @sr
           AND id > @afterId
+          ${sid.isNotEmpty ? 'AND session_id = @sid' : ''}
         ORDER BY id ASC
         LIMIT 100
         ''',
@@ -500,6 +572,7 @@ class SupabaseSignalingService {
           'ck': channelKey,
           'sr': senderRole.toLowerCase(),
           'afterId': afterId,
+          if (sid.isNotEmpty) 'sid': sid,
         },
       );
       return rows.map((r) {

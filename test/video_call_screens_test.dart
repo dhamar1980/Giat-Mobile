@@ -1,9 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:giat/models/call_signal_model.dart';
 import 'package:giat/screens/pasien/konsultasi/konsultasi_video_call_screen.dart';
 import 'package:giat/screens/dokter/konsultasi/dokter_video_call_screen.dart';
+import 'package:giat/services/global_call_coordinator.dart';
+import 'package:giat/services/navigation_service.dart';
 import 'package:giat/services/webrtc_video_service.dart';
 import 'package:giat/services/firebase_realtime_service.dart';
+import 'package:giat/widgets/incoming_call_dialog.dart';
 
 void main() {
   testWidgets('KonsultasiVideoCallScreen (Pasien) renders full video call controls, PiP, and status', (tester) async {
@@ -126,5 +130,144 @@ void main() {
     expect(firebase.listenWebRtcCandidates, isNotNull);
 
     await webrtc.dispose();
+  });
+
+  test('WebRtcVideoService supports repeated sequential sessions cleanly', () async {
+    final call1 = WebRtcVideoService();
+    await call1.startSession(
+      consultationId: 'cid-1',
+      isCaller: true,
+      myRole: 'pasien',
+      callerSignal: CallSignalModel(
+        status: 'ringing',
+        callerId: 'u1',
+        callerName: 'Siti Aisyah',
+        callerRole: 'pasien',
+        roomId: 'room-1',
+      ),
+    );
+    await call1.hangUp(notifyRemote: true);
+    await call1.dispose();
+
+    final call2 = WebRtcVideoService();
+    await call2.startSession(
+      consultationId: 'cid-1',
+      isCaller: false,
+      myRole: 'dokter',
+      sessionId: 'room-2',
+    );
+    await call2.hangUp(notifyRemote: false);
+    await call2.dispose();
+  });
+
+  testWidgets('GlobalCallCoordinator deduplicates incoming call dialogs and supports back-to-back calls', (tester) async {
+    GlobalCallCoordinator.instance.stop();
+    GlobalCallCoordinator.instance.setInVideoCall(false);
+    addTearDown(() {
+      GlobalCallCoordinator.instance.stop();
+      GlobalCallCoordinator.instance.setInVideoCall(false);
+    });
+
+    BuildContext? rootCtx;
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorKey: NavigationService.navigatorKey,
+        home: Scaffold(
+          body: Builder(
+            builder: (ctx) {
+              rootCtx = ctx;
+              return const Text('Chat Host');
+            },
+          ),
+        ),
+      ),
+    );
+
+    final coordinator = GlobalCallCoordinator.instance;
+    const session1 = 'giat-webrtc-cid-1-1001';
+    const session2 = 'giat-webrtc-cid-1-1002';
+
+    // 1. Outgoing call from self should NEVER trigger an incoming dialog
+    coordinator.handleRealtimeSignal(
+      signal: CallSignalModel(
+        status: 'ringing',
+        callerId: 'p1',
+        callerName: 'Siti Aisyah',
+        callerRole: 'pasien',
+        roomId: session1,
+      ),
+      consultationId: 'cid-1',
+      myRole: 'pasien',
+      fallbackContext: rootCtx,
+    );
+    await tester.pump();
+    expect(find.byType(IncomingCallDialog), findsNothing);
+
+    // 2. Duplicate ringing deliveries for the same session show only ONE dialog
+    final dokterCall1 = CallSignalModel(
+      status: 'ringing',
+      callerId: 'd1',
+      callerName: 'dr. Andi Wijaya',
+      callerRole: 'dokter',
+      roomId: session1,
+    );
+    coordinator.handleRealtimeSignal(
+      signal: dokterCall1,
+      consultationId: 'cid-1',
+      myRole: 'pasien',
+      fallbackContext: rootCtx,
+    );
+    coordinator.handleRealtimeSignal(
+      signal: dokterCall1,
+      consultationId: 'cid-1',
+      myRole: 'pasien',
+      fallbackContext: rootCtx,
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byType(IncomingCallDialog), findsOneWidget);
+
+    // 3. Ending session1 dismisses the dialog and suppresses stale repeats
+    coordinator.handleRealtimeSignal(
+      signal: CallSignalModel(
+        status: 'ended',
+        callerId: 'd1',
+        callerName: 'dr. Andi Wijaya',
+        callerRole: 'dokter',
+        roomId: session1,
+      ),
+      consultationId: 'cid-1',
+      myRole: 'pasien',
+      fallbackContext: rootCtx,
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.byType(IncomingCallDialog), findsNothing);
+
+    coordinator.handleRealtimeSignal(
+      signal: dokterCall1,
+      consultationId: 'cid-1',
+      myRole: 'pasien',
+      fallbackContext: rootCtx,
+    );
+    await tester.pump();
+    expect(find.byType(IncomingCallDialog), findsNothing);
+
+    // 4. A brand-new session2 after call #1 opens cleanly as a single dialog
+    coordinator.handleRealtimeSignal(
+      signal: CallSignalModel(
+        status: 'ringing',
+        callerId: 'd1',
+        callerName: 'dr. Andi Wijaya',
+        callerRole: 'dokter',
+        roomId: session2,
+      ),
+      consultationId: 'cid-1',
+      myRole: 'pasien',
+      fallbackContext: rootCtx,
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byType(IncomingCallDialog), findsOneWidget);
   });
 }

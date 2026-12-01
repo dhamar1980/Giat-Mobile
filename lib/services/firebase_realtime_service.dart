@@ -404,6 +404,7 @@ class FirebaseRealtimeService {
     List<String>? allConsultationIds,
     String? partnerId,
     String? myRole,
+    String? sessionId,
   }) async {
     final cId = consultationId.toString();
     if (cId.isEmpty) return;
@@ -416,19 +417,24 @@ class FirebaseRealtimeService {
           partnerId: partnerId,
           myRole: myRole,
         );
-        await _pgSignaling.clearWebRtcNegotiation(channel);
+        await _pgSignaling.clearWebRtcNegotiation(
+          channel,
+          sessionId: sessionId,
+        );
       } catch (e) {
         debugPrint('⚠️ clearWebRtcRoom PG notice: $e');
       }
     }
 
-    unawaited(writeRest('konsultasi/$cId/webrtc', null, method: 'DELETE'));
-    try {
-      final db = _db;
-      if (db != null) {
-        unawaited(db.ref('konsultasi/$cId/webrtc').remove().catchError((_) {}));
-      }
-    } catch (_) {}
+    if (sessionId == null || sessionId.isEmpty) {
+      unawaited(writeRest('konsultasi/$cId/webrtc', null, method: 'DELETE'));
+      try {
+        final db = _db;
+        if (db != null) {
+          unawaited(db.ref('konsultasi/$cId/webrtc').remove().catchError((_) {}));
+        }
+      } catch (_) {}
+    }
   }
 
   /// Publikasikan SDP Offer dari pemanggil (Caller)
@@ -667,6 +673,7 @@ class FirebaseRealtimeService {
     List<String>? allConsultationIds,
     String? partnerId,
     String? myRole,
+    String? sessionId,
   }) {
     final cId = consultationId.toString();
     final bucket = listenCallerCandidates ? 'caller_candidates' : 'callee_candidates';
@@ -682,10 +689,16 @@ class FirebaseRealtimeService {
       final map = Map<String, dynamic>.from(raw);
       final candStr = (map['candidate'] ?? '').toString();
       if (candStr.isEmpty) return;
+      final candSession = (map['session_id'] ?? '').toString();
+      if (sessionId != null &&
+          sessionId.isNotEmpty &&
+          candSession.isNotEmpty &&
+          candSession != sessionId) {
+        return;
+      }
       final mid = (map['sdpMid'] ?? '').toString();
       final lineIdx = (map['sdpMLineIndex'] ?? '').toString();
-      final sessionId = (map['session_id'] ?? '').toString();
-      final sig = '$sessionId|$mid|$lineIdx|$candStr';
+      final sig = '$candSession|$mid|$lineIdx|$candStr';
       if (!emittedCandidates.contains(sig)) {
         emittedCandidates.add(sig);
         controller.add(map);
@@ -708,6 +721,7 @@ class FirebaseRealtimeService {
             channelKey: resolvedChannel!.channelKey,
             senderRole: targetTag,
             afterId: lastPgId,
+            sessionId: sessionId,
           );
           for (final item in pgRows) {
             if (controller.isClosed) break;
@@ -975,9 +989,8 @@ class FirebaseRealtimeService {
           partnerId: partnerId,
           myRole: myRole,
         );
-        await _pgSignaling.upsertSignal(
+        await _pgSignaling.clearCallStatusIfSession(
           channel: channel,
-          signalType: 'call_status',
           senderRole: (myRole ?? 'system').toLowerCase(),
           sessionId: roomId ?? '',
           payload: payload,

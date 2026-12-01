@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:permission_handler/permission_handler.dart';
+import '../models/call_signal_model.dart';
 import 'firebase_realtime_service.dart';
 
 enum WebRtcConnectionPhase {
@@ -40,6 +41,33 @@ class WebRtcVideoService {
   StreamSubscription? _peerMediaSub;
 
   final List<RTCIceCandidate> _pendingRemoteCandidates = [];
+
+  static Future<void> _mediaLifecycleLock = Future<void>.value();
+
+  static Future<T> _withLifecycleLock<T>(Future<T> Function() fn) {
+    if (!kIsWeb && Platform.environment.containsKey('FLUTTER_TEST')) {
+      return fn();
+    }
+    final prev = _mediaLifecycleLock;
+    final completer = Completer<void>();
+    _mediaLifecycleLock = completer.future;
+    return prev
+        .catchError((_) {})
+        .timeout(const Duration(seconds: 4), onTimeout: () {})
+        .then((_) async {
+      try {
+        return await fn();
+      } finally {
+        if (!completer.isCompleted) {
+          completer.complete();
+        }
+      }
+    });
+  }
+
+  Future<void>? _callerPrepFuture;
+  Future<void>? _closeFuture;
+  int _sessionStartedAtMs = 0;
 
   bool _renderersInitialized = false;
   bool _remoteDescriptionSet = false;
@@ -165,6 +193,7 @@ class WebRtcVideoService {
     required bool isCaller,
     required String myRole, // 'pasien' | 'dokter'
     String? sessionId,
+    CallSignalModel? callerSignal,
     List<String>? allConsultationIds,
     String? partnerId,
     VoidCallback? onStateChanged,
@@ -178,9 +207,12 @@ class WebRtcVideoService {
     _myRole = myRole.toLowerCase().trim();
     _allConsultationIds = allConsultationIds;
     _partnerId = partnerId;
+    _sessionStartedAtMs = DateTime.now().millisecondsSinceEpoch;
     _sessionId = (sessionId != null && sessionId.trim().isNotEmpty)
         ? sessionId.trim()
-        : 'giat-webrtc-$_consultationId';
+        : (callerSignal != null && callerSignal.roomId.trim().isNotEmpty)
+            ? callerSignal.roomId.trim()
+            : 'giat-webrtc-$_consultationId-${DateTime.now().millisecondsSinceEpoch}';
 
     if (_isTestEnv || _consultationId.isEmpty) {
       return;
@@ -190,17 +222,46 @@ class WebRtcVideoService {
     _notify();
 
     try {
-      await localRenderer.initialize();
-      await remoteRenderer.initialize();
-      _renderersInitialized = true;
-      _notify();
+      // Jalankan persiapan sinyal caller (hapus room negosiasi lama + kirim status 'ringing')
+      // paralel dengan inisialisasi kamera/audio agar UI terbuka tanpa delay.
+      if (_isCaller && callerSignal != null) {
+        _callerPrepFuture = () async {
+          await _firebaseService.clearWebRtcRoom(
+            _consultationId,
+            allConsultationIds: _allConsultationIds,
+            partnerId: _partnerId,
+            myRole: _myRole,
+          );
+          if (_disposed || _localHangupTriggered) return;
+          await _firebaseService.updateCallSignal(
+            _consultationId,
+            callerSignal,
+            allConsultationIds: _allConsultationIds,
+            partnerId: _partnerId,
+          );
+        }();
+      } else {
+        _callerPrepFuture = null;
+      }
 
-      await requestPermissions();
-      await _configurePlatformAudio();
-      await _openLocalMedia();
+      // Pastikan hardware kamera & audio dari sesi sebelumnya sudah benar-benar dilepas
+      await _withLifecycleLock(() async {
+        if (_disposed || _localHangupTriggered) return;
+        await localRenderer.initialize();
+        await remoteRenderer.initialize();
+        _renderersInitialized = true;
+        _notify();
 
-      // Aktifkan speakerphone secara default saat video call dimulai
-      await setSpeakerphoneOn(true);
+        await requestPermissions();
+        await _configurePlatformAudio();
+        await _openLocalMedia();
+        await setSpeakerphoneOn(true);
+      });
+
+      if (_callerPrepFuture != null) {
+        await _callerPrepFuture;
+      }
+      if (_disposed || _localHangupTriggered) return;
 
       // Sinkronkan status media awal ke lawan bicara
       final hasVideo = _localStream != null && _localStream!.getVideoTracks().isNotEmpty;
@@ -222,7 +283,7 @@ class WebRtcVideoService {
       // Buat RTCPeerConnection
       await _createAndConfigurePeerConnection();
 
-      if (_disposed) return;
+      if (_disposed || _localHangupTriggered) return;
 
       if (_isCaller) {
         _phase = WebRtcConnectionPhase.ringing;
@@ -419,6 +480,7 @@ class WebRtcVideoService {
           allConsultationIds: _allConsultationIds,
           partnerId: _partnerId,
           myRole: _myRole,
+          sessionId: _sessionId,
         )
         .listen(_handleIncomingRemoteCandidate);
 
@@ -494,6 +556,7 @@ class WebRtcVideoService {
           allConsultationIds: _allConsultationIds,
           partnerId: _partnerId,
           myRole: _myRole,
+          sessionId: _sessionId,
         )
         .listen(_handleIncomingRemoteCandidate);
 
@@ -665,6 +728,12 @@ class WebRtcVideoService {
             signal.roomId != _sessionId) {
           return;
         }
+        final sigTs = signal.timestamp ?? 0;
+        if (signal.roomId.isEmpty &&
+            sigTs > 0 &&
+            sigTs < _sessionStartedAtMs - 3000) {
+          return;
+        }
         _phase = WebRtcConnectionPhase.ended;
         _notify();
         if (onRemoteCallEnded != null) {
@@ -782,33 +851,50 @@ class WebRtcVideoService {
 
   /// Mengakhiri panggilan secara lokal dan memberi tahu lawan bicara via Firebase
   Future<void> hangUp({bool notifyRemote = true}) async {
-    if (_localHangupTriggered) return;
+    if (_localHangupTriggered) {
+      await _closeFuture;
+      return;
+    }
     _localHangupTriggered = true;
     _phase = WebRtcConnectionPhase.ended;
 
     await _cancelSubscriptions();
 
-    if (!_isTestEnv && notifyRemote && _consultationId.isNotEmpty) {
-      unawaited(
-        _firebaseService.clearCallSignal(
-          _consultationId,
-          roomId: _sessionId,
-          myRole: _myRole,
-          allConsultationIds: _allConsultationIds,
-          partnerId: _partnerId,
-        ),
-      );
-      unawaited(
-        _firebaseService.clearWebRtcRoom(
-          _consultationId,
-          allConsultationIds: _allConsultationIds,
-          partnerId: _partnerId,
-          myRole: _myRole,
-        ),
-      );
+    if (_callerPrepFuture != null) {
+      try {
+        await _callerPrepFuture!.timeout(const Duration(milliseconds: 1200));
+      } catch (_) {}
     }
 
-    await _closeMediaAndPeer();
+    final Future<void>? remoteNotifyFuture =
+        (!_isTestEnv && notifyRemote && _consultationId.isNotEmpty)
+            ? Future.wait([
+                _firebaseService.clearCallSignal(
+                  _consultationId,
+                  roomId: _sessionId,
+                  myRole: _myRole,
+                  allConsultationIds: _allConsultationIds,
+                  partnerId: _partnerId,
+                ),
+                _firebaseService.clearWebRtcRoom(
+                  _consultationId,
+                  allConsultationIds: _allConsultationIds,
+                  partnerId: _partnerId,
+                  myRole: _myRole,
+                  sessionId: _sessionId,
+                ),
+              ]).timeout(const Duration(milliseconds: 1800)).catchError((_) => <void>[])
+            : null;
+
+    await Future.wait([
+      _ensureClosed(),
+      ?remoteNotifyFuture,
+    ]);
+  }
+
+  Future<void> _ensureClosed() {
+    _closeFuture ??= _withLifecycleLock(() => _closeMediaAndPeer());
+    return _closeFuture!;
   }
 
   Future<void> _cancelSubscriptions() async {
@@ -863,13 +949,16 @@ class WebRtcVideoService {
   }
 
   Future<void> dispose() async {
-    if (_disposed) return;
+    if (_disposed) {
+      await _closeFuture;
+      return;
+    }
     _disposed = true;
     onStateChanged = null;
     onRemoteCallEnded = null;
 
     await _cancelSubscriptions();
-    await _closeMediaAndPeer();
+    await _ensureClosed();
 
     if (_renderersInitialized) {
       _renderersInitialized = false;

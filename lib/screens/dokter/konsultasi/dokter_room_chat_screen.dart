@@ -11,9 +11,7 @@ import '../../../models/call_signal_model.dart';
 import '../../../services/konsultasi_api_service.dart';
 import '../../../services/firebase_realtime_service.dart';
 import '../../../services/global_call_coordinator.dart';
-import '../../../services/ringtone_player.dart';
 import '../../../services/storage_service.dart';
-import '../../../widgets/incoming_call_dialog.dart';
 import '../../../widgets/typing_indicator_widget.dart';
 import '../../../utils/time_utils.dart';
 import '../../../services/supabase_admin_service.dart';
@@ -71,7 +69,6 @@ class _DokterRoomChatScreenState extends State<DokterRoomChatScreen> {
 
   final KonsultasiApiService _apiService = KonsultasiApiService();
   final FirebaseRealtimeService _firebaseService = FirebaseRealtimeService();
-  final RingtonePlayer _ringtonePlayer = RingtonePlayer();
 
   UserModel? _currentUser;
   StreamSubscription? _msgSub;
@@ -81,10 +78,9 @@ class _DokterRoomChatScreenState extends State<DokterRoomChatScreen> {
   Timer? _scheduleWatchTimer;
 
   bool _isPatientTyping = false;
-  bool _isIncomingCallModalShowing = false;
+  bool _isStartingCall = false;
   bool _isInVideoCall = false;
   String? _registeredChannelKey;
-  final Set<String> _handledCallSessionIds = {};
 
   late String _activeConsultationId;
   String get _consultationId => _activeConsultationId;
@@ -547,7 +543,7 @@ class _DokterRoomChatScreenState extends State<DokterRoomChatScreen> {
       });
     });
 
-    // 3. Mendengarkan Call Signaling (Supabase PG Canonical Channel + Firebase RTDB)
+    // 3. Mendengarkan Call Signaling (terpusat di GlobalCallCoordinator agar tidak pernah double dialog)
     unawaited(
       _firebaseService
           .resolveSignalingChannel(
@@ -559,7 +555,14 @@ class _DokterRoomChatScreenState extends State<DokterRoomChatScreen> {
           .then((info) {
         if (!mounted) return;
         _registeredChannelKey = info.channelKey;
-        GlobalCallCoordinator.instance.registerActiveChatChannel(info.channelKey);
+        GlobalCallCoordinator.instance.registerActiveChatChannel(
+          info.channelKey,
+          partnerId: widget.patient.id,
+          partnerName: widget.patient.name,
+          partnerSpecialty: 'Pasien GIAT',
+          partnerAvatarUrl: ApiConfig.resolveImageUrl(widget.patient.avatarUrl ?? ''),
+          allConsultationIds: _allConsultationIds,
+        );
       }),
     );
 
@@ -573,26 +576,14 @@ class _DokterRoomChatScreenState extends State<DokterRoomChatScreen> {
     )
         .listen((signal) {
       if (!mounted || signal == null) return;
-
-      final status = signal.status.toLowerCase();
-      final callerRole = signal.callerRole.toLowerCase();
-      final sid = signal.roomId;
-
-      if (status == 'ringing' &&
-          callerRole != 'dokter' &&
-          !_isIncomingCallModalShowing &&
-          !_isInVideoCall &&
-          (sid.isEmpty ||
-              (!_handledCallSessionIds.contains(sid) &&
-                  !GlobalCallCoordinator.instance.isSessionHandled(sid)))) {
-        _showIncomingCallModal(signal);
-      } else if (status == 'ended' || status == 'rejected') {
-        _ringtonePlayer.stop();
-        if (_isIncomingCallModalShowing && Navigator.canPop(context)) {
-          _isIncomingCallModalShowing = false;
-          Navigator.pop(context);
-        }
-      }
+      GlobalCallCoordinator.instance.handleRealtimeSignal(
+        signal: signal,
+        consultationId: _consultationId,
+        channelKey: _registeredChannelKey,
+        partnerId: widget.patient.id,
+        myRole: 'dokter',
+        fallbackContext: context,
+      );
     });
   }
 
@@ -604,7 +595,6 @@ class _DokterRoomChatScreenState extends State<DokterRoomChatScreen> {
     _typingSub?.cancel();
     _callSub?.cancel();
     _typingDebounce?.cancel();
-    _ringtonePlayer.stop();
     _textCtrl.dispose();
     _scrollCtrl.dispose();
     super.dispose();
@@ -695,136 +685,52 @@ class _DokterRoomChatScreenState extends State<DokterRoomChatScreen> {
       );
       return;
     }
-    if (_isInVideoCall) return;
+    if (_isInVideoCall ||
+        _isStartingCall ||
+        GlobalCallCoordinator.instance.isInVideoCall) {
+      return;
+    }
 
-    final roomId = 'giat-webrtc-$_consultationId-${DateTime.now().millisecondsSinceEpoch}';
-    unawaited(_apiService.startVideoCall(_consultationId));
-
-    await _firebaseService.clearWebRtcRoom(
-      _consultationId,
-      allConsultationIds: _allConsultationIds,
-      partnerId: widget.patient.id,
-      myRole: 'dokter',
-    );
-    await _firebaseService.updateCallSignal(
-      _consultationId,
-      CallSignalModel(
-        status: 'ringing',
-        callerId: _currentUser?.id?.toString() ?? '1',
-        callerName: _currentUser?.nama ?? 'Dokter GIAT',
-        callerRole: 'dokter',
-        roomId: roomId,
-      ),
-      allConsultationIds: _allConsultationIds,
-      partnerId: widget.patient.id,
-    );
-
-    if (!mounted) return;
+    _isStartingCall = true;
     _isInVideoCall = true;
     GlobalCallCoordinator.instance.setInVideoCall(true);
-    await Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (_) => DokterVideoCallScreen(
-          patientName: widget.patient.name,
-          specialty: DokterProfileState.instance.specialty,
-          patientAvatarUrl: ApiConfig.resolveImageUrl(widget.patient.avatarUrl ?? ''),
-          consultationId: _consultationId,
-          isCaller: true,
-          roomId: roomId,
-          allConsultationIds: _allConsultationIds,
-          partnerId: widget.patient.id,
-        ),
-      ),
+
+    final roomId =
+        'giat-webrtc-$_consultationId-${DateTime.now().millisecondsSinceEpoch}';
+    final callerSignal = CallSignalModel(
+      status: 'ringing',
+      callerId: _currentUser?.id?.toString() ?? '1',
+      callerName: _currentUser?.nama ?? 'Dokter GIAT',
+      callerRole: 'dokter',
+      roomId: roomId,
     );
-    GlobalCallCoordinator.instance.setInVideoCall(false);
-    _isInVideoCall = false;
-  }
+    GlobalCallCoordinator.instance.markSessionHandled(roomId);
+    unawaited(_apiService.startVideoCall(_consultationId));
 
-  void _showIncomingCallModal(CallSignalModel signal) {
-    _isIncomingCallModalShowing = true;
-    _ringtonePlayer.playRingtone();
-
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => IncomingCallDialog(
-        callerName: signal.callerName.isNotEmpty ? signal.callerName : widget.patient.name,
-        callerRole: 'Pasien GIAT',
-        callerAvatar: ApiConfig.resolveImageUrl(widget.patient.avatarUrl ?? ''),
-        onReject: () async {
-          _ringtonePlayer.stop();
-          _isIncomingCallModalShowing = false;
-          if (signal.roomId.isNotEmpty) {
-            _handledCallSessionIds.add(signal.roomId);
-            GlobalCallCoordinator.instance.markSessionHandled(signal.roomId);
-          }
-          Navigator.pop(ctx);
-          unawaited(_apiService.respondCallSignal(_consultationId, 'reject'));
-          await _firebaseService.updateCallSignal(
-            _consultationId,
-            CallSignalModel(
-              status: 'rejected',
-              callerId: _currentUser?.id?.toString() ?? '',
-              callerName: _currentUser?.nama ?? 'Dokter',
-              callerRole: 'dokter',
-              roomId: signal.roomId,
-            ),
+    try {
+      await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => DokterVideoCallScreen(
+            patientName: widget.patient.name,
+            specialty: DokterProfileState.instance.specialty,
+            patientAvatarUrl: ApiConfig.resolveImageUrl(widget.patient.avatarUrl ?? ''),
+            consultationId: _consultationId,
+            isCaller: true,
+            roomId: roomId,
+            callerSignal: callerSignal,
             allConsultationIds: _allConsultationIds,
             partnerId: widget.patient.id,
-          );
-        },
-        onAccept: () async {
-          _ringtonePlayer.stop();
-          _isIncomingCallModalShowing = false;
-          if (signal.roomId.isNotEmpty) {
-            _handledCallSessionIds.add(signal.roomId);
-            GlobalCallCoordinator.instance.markSessionHandled(signal.roomId);
-          }
-          Navigator.pop(ctx);
-          unawaited(_apiService.respondCallSignal(_consultationId, 'accept'));
-
-          final roomId = signal.roomId.isNotEmpty
-              ? signal.roomId
-              : 'giat-webrtc-$_consultationId';
-          await _firebaseService.updateCallSignal(
-            _consultationId,
-            CallSignalModel(
-              status: 'accepted',
-              callerId: _currentUser?.id?.toString() ?? '',
-              callerName: _currentUser?.nama ?? 'Dokter GIAT',
-              callerRole: 'dokter',
-              roomId: roomId,
-            ),
-            allConsultationIds: _allConsultationIds,
-            partnerId: widget.patient.id,
-          );
-
-          if (!mounted) return;
-          _isInVideoCall = true;
-          GlobalCallCoordinator.instance.setInVideoCall(true);
-          await Navigator.push(
-            context,
-            MaterialPageRoute(
-              builder: (_) => DokterVideoCallScreen(
-                patientName: widget.patient.name,
-                specialty: DokterProfileState.instance.specialty,
-                patientAvatarUrl: ApiConfig.resolveImageUrl(widget.patient.avatarUrl ?? ''),
-                consultationId: _consultationId,
-                isCaller: false,
-                roomId: roomId,
-                allConsultationIds: _allConsultationIds,
-                partnerId: widget.patient.id,
-              ),
-            ),
-          );
-          GlobalCallCoordinator.instance.setInVideoCall(false);
-          _isInVideoCall = false;
-        },
-      ),
-    ).then((_) {
-      _isIncomingCallModalShowing = false;
-    });
+          ),
+        ),
+      );
+    } finally {
+      GlobalCallCoordinator.instance.setInVideoCall(false);
+      if (mounted) {
+        _isInVideoCall = false;
+        _isStartingCall = false;
+      }
+    }
   }
 
   void _scrollToBottom() {

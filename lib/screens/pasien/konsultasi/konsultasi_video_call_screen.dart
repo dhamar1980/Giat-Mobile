@@ -5,7 +5,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:google_fonts/google_fonts.dart';
 
+import '../../../models/call_signal_model.dart';
 import '../../../models/pasien_profile_state.dart';
+import '../../../services/global_call_coordinator.dart';
 import '../../../services/konsultasi_api_service.dart';
 import '../../../services/webrtc_video_service.dart';
 
@@ -20,6 +22,7 @@ class KonsultasiVideoCallScreen extends StatefulWidget {
   final dynamic consultationId;
   final bool isCaller;
   final String? roomId;
+  final CallSignalModel? callerSignal;
   final List<String>? allConsultationIds;
   final String? partnerId;
   final void Function(int durationMinutes)? onCallEnded;
@@ -32,6 +35,7 @@ class KonsultasiVideoCallScreen extends StatefulWidget {
     this.consultationId,
     this.isCaller = true,
     this.roomId,
+    this.callerSignal,
     this.allConsultationIds,
     this.partnerId,
     this.onCallEnded,
@@ -72,6 +76,11 @@ class _KonsultasiVideoCallScreenState extends State<KonsultasiVideoCallScreen> {
   @override
   void initState() {
     super.initState();
+    GlobalCallCoordinator.instance.setInVideoCall(true);
+    final sid = widget.roomId ?? widget.callerSignal?.roomId;
+    if (sid != null && sid.isNotEmpty) {
+      GlobalCallCoordinator.instance.markSessionHandled(sid);
+    }
     _secondsElapsed = _isTest ? 252 : 0;
     _startTimer();
     _fetchRoomInfo();
@@ -85,6 +94,7 @@ class _KonsultasiVideoCallScreenState extends State<KonsultasiVideoCallScreen> {
       isCaller: widget.isCaller,
       myRole: 'pasien',
       sessionId: widget.roomId,
+      callerSignal: widget.callerSignal,
       allConsultationIds: widget.allConsultationIds,
       partnerId: widget.partnerId,
       onStateChanged: () {
@@ -124,7 +134,13 @@ class _KonsultasiVideoCallScreenState extends State<KonsultasiVideoCallScreen> {
     if (_isExiting || !mounted) return;
     _isExiting = true;
     _timer?.cancel();
-    await _webrtcService.hangUp(notifyRemote: false);
+    await _webrtcService
+        .hangUp(notifyRemote: false)
+        .timeout(const Duration(seconds: 3), onTimeout: () {});
+    await _webrtcService
+        .dispose()
+        .timeout(const Duration(seconds: 2), onTimeout: () {});
+    GlobalCallCoordinator.instance.setInVideoCall(false);
 
     if (!mounted) return;
     final messenger = ScaffoldMessenger.maybeOf(context);
@@ -153,7 +169,13 @@ class _KonsultasiVideoCallScreenState extends State<KonsultasiVideoCallScreen> {
     _timer?.cancel();
 
     final durasi = _secondsElapsed < 60 ? 1 : (_secondsElapsed / 60).ceil();
-    await _webrtcService.hangUp(notifyRemote: true);
+    await _webrtcService
+        .hangUp(notifyRemote: true)
+        .timeout(const Duration(seconds: 3), onTimeout: () {});
+    await _webrtcService
+        .dispose()
+        .timeout(const Duration(seconds: 2), onTimeout: () {});
+    GlobalCallCoordinator.instance.setInVideoCall(false);
 
     if (!_isTest && widget.consultationId != null) {
       unawaited(
@@ -178,10 +200,18 @@ class _KonsultasiVideoCallScreenState extends State<KonsultasiVideoCallScreen> {
   @override
   void dispose() {
     _timer?.cancel();
+    GlobalCallCoordinator.instance.setInVideoCall(false);
     if (!_isExiting) {
-      unawaited(_webrtcService.hangUp(notifyRemote: _hasActiveSession));
+      if (_hasActiveSession) {
+        unawaited(
+          _webrtcService
+              .hangUp(notifyRemote: true)
+              .whenComplete(() => _webrtcService.dispose()),
+        );
+      } else {
+        unawaited(_webrtcService.dispose());
+      }
     }
-    unawaited(_webrtcService.dispose());
     super.dispose();
   }
 
