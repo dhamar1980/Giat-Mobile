@@ -1656,45 +1656,23 @@ class _DokterRoomChatScreenState extends State<DokterRoomChatScreen> {
                 color: const Color(0xFFF1F5F9),
                 borderRadius: BorderRadius.circular(26),
               ),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _textCtrl,
-                      onChanged: _onTextChanged,
-                      onSubmitted: (_) => _sendMessage(),
-                      style: GoogleFonts.inter(
-                        fontSize: 14,
-                        color: const Color(0xFF0F172A),
-                      ),
-                      decoration: InputDecoration(
-                        hintText: 'Ketik pesan...',
-                        hintStyle: GoogleFonts.inter(
-                          fontSize: 14,
-                          color: const Color(0xFF94A3B8),
-                        ),
-                        border: InputBorder.none,
-                        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                      ),
-                    ),
+              child: TextField(
+                controller: _textCtrl,
+                onChanged: _onTextChanged,
+                onSubmitted: (_) => _sendMessage(),
+                style: GoogleFonts.inter(
+                  fontSize: 14,
+                  color: const Color(0xFF0F172A),
+                ),
+                decoration: InputDecoration(
+                  hintText: 'Ketik pesan...',
+                  hintStyle: GoogleFonts.inter(
+                    fontSize: 14,
+                    color: const Color(0xFF94A3B8),
                   ),
-
-                  // Emoji Icon
-                  IconButton(
-                    icon: const Icon(Icons.sentiment_satisfied_alt_rounded, size: 22, color: Color(0xFF64748B)),
-                    onPressed: () {},
-                  ),
-
-                  // Mic Icon
-                  IconButton(
-                    icon: const Icon(Icons.mic_none_rounded, size: 22, color: Color(0xFF64748B)),
-                    onPressed: () {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('Perekaman suara dimulai...')),
-                      );
-                    },
-                  ),
-                ],
+                  border: InputBorder.none,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                ),
               ),
             ),
           ),
