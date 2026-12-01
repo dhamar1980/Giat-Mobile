@@ -480,10 +480,10 @@ class DokterApiService {
         String? rawPath;
         if (fileOrPath is File) {
           rawPath = fileOrPath.path;
-        } else if (fileOrPath is String && fileOrPath.isNotEmpty) {
+        } else if (fileOrPath is String) {
           rawPath = fileOrPath;
         }
-        if (rawPath != null && rawPath.isNotEmpty) {
+        if (rawPath != null) {
           final updated = await SupabaseAdminService.instance.updateDokterPhoto(
             rawPath,
             dokterId: dokterId,

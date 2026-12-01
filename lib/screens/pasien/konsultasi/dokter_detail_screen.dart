@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'package:giat/widgets/giat_background.dart';
 import 'package:giat/widgets/giat_header_style.dart';
 import 'package:flutter/material.dart';
@@ -7,7 +8,7 @@ import '../../../services/storage_service.dart';
 import '../../../services/konsultasi_api_service.dart';
 import '../../../services/jember_location_service.dart';
 import '../../../widgets/giat_real_map_widget.dart';
-import '../../../config/api_config.dart';
+import '../../dokter/models/dokter_models.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // DETAIL PROFIL DOKTER (Sesuai Referensi UI Figma GIAT)
@@ -36,16 +37,63 @@ class _DokterDetailScreenState extends State<DokterDetailScreen> {
 
   int _selectedRating = 3;
   late final TextEditingController _ulasanController;
+  late Map<String, dynamic> _liveDoctor;
+
+  bool get _isTest => Platform.environment.containsKey('FLUTTER_TEST');
 
   @override
   void initState() {
     super.initState();
+    _liveDoctor = Map<String, dynamic>.from(widget.doctor);
     _ulasanController = TextEditingController();
     _loadExistingRating();
+    if (!_isTest) {
+      _loadFreshDoctorProfile();
+    }
+  }
+
+  Future<void> _loadFreshDoctorProfile() async {
+    try {
+      final docId = _liveDoctor['id_dokter'] ?? _liveDoctor['id'];
+      final docName = (_liveDoctor['nama'] ?? _liveDoctor['name'])?.toString();
+      final res = await KonsultasiApiService().getDokterDetail(
+        docId,
+        doctorName: docName,
+      );
+      if (res.success && res.data != null && mounted) {
+        final d = res.data!;
+        setState(() {
+          _liveDoctor = {
+            ..._liveDoctor,
+            ...d,
+            if (d['nama'] != null) 'name': d['nama'],
+            if (d['spesialisasi'] != null) 'specialty': d['spesialisasi'],
+            if (d['institusi'] != null) 'hospital': d['institusi'],
+            if (d['foto_profile'] != null &&
+                d['foto_profile'].toString().isNotEmpty)
+              'avatarUrl': d['foto_profile'],
+          };
+          if (d['tarif_konsultasi'] != null) {
+            final val = int.tryParse(
+              d['tarif_konsultasi']
+                  .toString()
+                  .replaceAll(RegExp(r'[^0-9]'), ''),
+            );
+            if (val != null && val > 0) {
+              final formatted = val.toString().replaceAllMapped(
+                    RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))'),
+                    (m) => '${m[1]}.',
+                  );
+              _liveDoctor['price'] = 'Rp $formatted';
+            }
+          }
+        });
+      }
+    } catch (_) {}
   }
 
   Future<void> _loadExistingRating() async {
-    final docId = widget.doctor['id']?.toString() ?? 'budi_santoso';
+    final docId = _liveDoctor['id']?.toString() ?? 'budi_santoso';
     final saved = await StorageService().getDoctorRating(docId);
     if (saved != null && mounted) {
       setState(() {
@@ -69,7 +117,7 @@ class _DokterDetailScreenState extends State<DokterDetailScreen> {
       'https://images.unsplash.com/photo-1622253692010-333f2da6031d?auto=format&fit=crop&q=80&w=500';
 
   String get _doctorName {
-    final name = widget.doctor['name']?.toString() ?? '';
+    final name = (_liveDoctor['name'] ?? _liveDoctor['nama'])?.toString() ?? '';
     return name.isNotEmpty ? name : 'Dr. Budi Santoso';
   }
 
@@ -86,27 +134,32 @@ class _DokterDetailScreenState extends State<DokterDetailScreen> {
   }
 
   String get _specialty {
-    final s = widget.doctor['specialty']?.toString() ?? '';
+    final s =
+        (_liveDoctor['specialty'] ?? _liveDoctor['spesialisasi'])?.toString() ??
+            '';
     return s.isNotEmpty ? s : 'Spesialis Ginjal & Hipertensi';
   }
 
-  String get _avatarUrl {
-    final raw = widget.doctor['avatarUrl'] ?? widget.doctor['foto_profile'] ?? widget.doctor['foto_profil'] ?? '';
-    final url = ApiConfig.resolveImageUrl(raw.toString());
-    if (url.isNotEmpty && url.startsWith('http')) {
-      return url;
-    }
-    return _defaultPhoto;
+  String get _avatarRaw {
+    final raw = (_liveDoctor['avatarUrl'] ??
+            _liveDoctor['foto_profile'] ??
+            _liveDoctor['foto_profil'] ??
+            '')
+        .toString()
+        .trim();
+    return raw.isNotEmpty ? raw : _defaultPhoto;
   }
 
   String get _rating {
-    final r = widget.doctor['rating'];
+    final r = _liveDoctor['rating'];
     if (r != null) return r.toString();
     return '4.9';
   }
 
   String get _experience {
-    final exp = widget.doctor['experience']?.toString() ?? '';
+    final exp =
+        (_liveDoctor['experience'] ?? _liveDoctor['pengalaman'])?.toString() ??
+            '';
     if (exp.contains('15')) return '15+';
     if (exp.isNotEmpty) {
       final numbers = RegExp(r'\d+').firstMatch(exp)?.group(0);
@@ -273,17 +326,11 @@ class _DokterDetailScreenState extends State<DokterDetailScreen> {
                               ],
                             ),
                             child: ClipOval(
-                              child: Image.network(
-                                _avatarUrl,
-                                fit: BoxFit.cover,
-                                errorBuilder: (context, error, stackTrace) => Container(
-                                  color: const Color(0xFFDCFCE7),
-                                  child: const Icon(
-                                    Icons.person_rounded,
-                                    size: 56,
-                                    color: _primaryGreen,
-                                  ),
-                                ),
+                              child: DokterProfileState.buildAnyDoctorAvatar(
+                                _avatarRaw,
+                                width: 106,
+                                height: 106,
+                                iconSize: 56,
                               ),
                             ),
                           ),
@@ -817,7 +864,7 @@ class _DokterDetailScreenState extends State<DokterDetailScreen> {
       context,
       MaterialPageRoute(
         builder: (_) => JadwalkanKonsultasiScreen(
-          doctor: widget.doctor,
+          doctor: _liveDoctor,
           userName: widget.userName,
         ),
       ),
@@ -961,7 +1008,7 @@ class _DokterDetailScreenState extends State<DokterDetailScreen> {
                                 ),
                                 const SizedBox(height: 3),
                                 Text(
-                                  'Layanan Telemedice Video & Chat • ${hospital.namaRs}',
+                                  'Layanan Telemedice Video & Chat',
                                   style: GoogleFonts.inter(
                                     fontSize: 12.5,
                                     fontWeight: FontWeight.w500,
@@ -971,7 +1018,7 @@ class _DokterDetailScreenState extends State<DokterDetailScreen> {
                                 ),
                                 const SizedBox(height: 2),
                                 Text(
-                                  hospital.alamat,
+                                  '${hospital.namaRs} • ${hospital.alamat}',
                                   style: GoogleFonts.inter(
                                     fontSize: 11.5,
                                     fontWeight: FontWeight.w400,
@@ -1020,7 +1067,48 @@ class _DokterDetailScreenState extends State<DokterDetailScreen> {
   // ─────────────────────────────────────────────────────────────────────────────
   // 4. JADWAL PRAKTIK
   // ─────────────────────────────────────────────────────────────────────────────
+  List<Map<String, dynamic>> _buildDynamicTimelineRows() {
+    final rawSchedule = _liveDoctor['jadwal_konsultasi'];
+    if (rawSchedule == null) {
+      return const [
+        {'day': 'Senin - Jumat', 'time': '09:00 - 16:00', 'isClosed': false},
+        {'day': 'Sabtu', 'time': '09:00 - 13:00', 'isClosed': false},
+        {'day': 'Senin - Jumat', 'time': 'Tutup', 'isClosed': true},
+      ];
+    }
+
+    final weekly = DokterDayPracticeSchedule.parseWeeklyList(rawSchedule);
+    final List<Map<String, dynamic>> grouped = [];
+    int i = 0;
+    while (i < weekly.length) {
+      final cur = weekly[i];
+      final curOpen = cur.isOpen && cur.slots.isNotEmpty;
+      final curSig = curOpen ? '${cur.openTime} - ${cur.closeTime}' : 'Tutup';
+      int j = i;
+      while (j + 1 < weekly.length) {
+        final nxt = weekly[j + 1];
+        final nxtOpen = nxt.isOpen && nxt.slots.isNotEmpty;
+        final nxtSig = nxtOpen ? '${nxt.openTime} - ${nxt.closeTime}' : 'Tutup';
+        if (nxtSig == curSig) {
+          j++;
+        } else {
+          break;
+        }
+      }
+      final dayLabel =
+          (i == j) ? cur.dayName : '${weekly[i].dayName} - ${weekly[j].dayName}';
+      grouped.add({
+        'day': dayLabel,
+        'time': curSig,
+        'isClosed': !curOpen,
+      });
+      i = j + 1;
+    }
+    return grouped;
+  }
+
   Widget _buildJadwalPraktikSection() {
+    final rows = _buildDynamicTimelineRows();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1059,24 +1147,15 @@ class _DokterDetailScreenState extends State<DokterDetailScreen> {
             ],
           ),
           child: Column(
-            children: [
-              _buildTimelineItem(
-                day: 'Senin - Jumat',
-                time: '09:00 - 16:00',
-                isLast: false,
-              ),
-              _buildTimelineItem(
-                day: 'Sabtu',
-                time: '09:00 - 13:00',
-                isLast: false,
-              ),
-              _buildTimelineItem(
-                day: 'Senin - Jumat',
-                time: 'Tutup',
-                isLast: true,
-                isClosed: true,
-              ),
-            ],
+            children: List.generate(rows.length, (idx) {
+              final r = rows[idx];
+              return _buildTimelineItem(
+                day: r['day'] as String,
+                time: r['time'] as String,
+                isLast: idx == rows.length - 1,
+                isClosed: r['isClosed'] == true,
+              );
+            }),
           ),
         ),
       ],
@@ -1193,7 +1272,9 @@ class _DokterDetailScreenState extends State<DokterDetailScreen> {
             ],
           ),
           child: Text(
-            'Dokter yang memberikan layanan konsultasi kesehatan secara daring melalui GIAT. Berkomitmen untuk memberikan penanganan medis yang akurat dan empati bagi pasien dengan gangguan ginjal dan tekanan darah tinggi.',
+            (_liveDoctor['bio_text']?.toString().trim().isNotEmpty == true)
+                ? _liveDoctor['bio_text'].toString().trim()
+                : 'Dokter yang memberikan layanan konsultasi kesehatan secara daring melalui GIAT. Berkomitmen untuk memberikan penanganan medis yang akurat dan empati bagi pasien dengan gangguan ginjal dan tekanan darah tinggi.',
             style: GoogleFonts.inter(
               fontSize: 13,
               fontWeight: FontWeight.w400,

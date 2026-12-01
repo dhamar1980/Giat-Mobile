@@ -2,14 +2,13 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:image_picker/image_picker.dart';
-import '../../../models/user_model.dart';
 import '../../../onboarding_screen.dart';
 import '../../../services/auth_service.dart';
 import '../../../services/dokter_api_service.dart';
 import '../../../services/storage_service.dart';
-import '../../../config/api_config.dart';
 import '../models/dokter_models.dart';
 import 'dokter_informasi_profile_screen.dart';
+import 'dokter_jadwal_praktik_screen.dart';
 import 'dokter_pengaturan_notifikasi_screen.dart';
 import 'dokter_keamanan_akun_screen.dart';
 import '../../../widgets/giat_background.dart';
@@ -92,6 +91,7 @@ class _DokterProfileScreenState extends State<DokterProfileScreen> {
               Navigator.pop(ctx);
               DokterProfileState.instance.resetAvatar();
               DokterProfileState.instance.syncFromUser(name: '', spec: '');
+              await DokterProfileState.instance.clearLocalProfileCache();
               if (widget.onLogout != null) {
                 widget.onLogout!();
               } else {
@@ -168,46 +168,91 @@ class _DokterProfileScreenState extends State<DokterProfileScreen> {
                         ),
                         child: Material(
                           color: Colors.transparent,
-                          child: InkWell(
-                            borderRadius: BorderRadius.circular(14),
-                            onTap: () {
-                              Navigator.of(context).push(
-                                MaterialPageRoute(
-                                  builder: (_) => DokterInformasiProfileScreen(
-                                    doctorName: currentName,
-                                    specialty: currentSpecialty,
-                                  ),
-                                ),
-                              );
-                            },
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
-                              child: Row(
-                                children: [
-                                  const Icon(
-                                    Icons.person_outline_rounded,
-                                    color: _darkGreen,
-                                    size: 24,
-                                  ),
-                                  const SizedBox(width: 14),
-                                  Expanded(
-                                    child: Text(
-                                      'Profile Dokter',
-                                      style: GoogleFonts.inter(
-                                        fontSize: 15,
-                                        fontWeight: FontWeight.w600,
-                                        color: const Color(0xFF0F172A),
+                          child: Column(
+                            children: [
+                              InkWell(
+                                borderRadius: const BorderRadius.vertical(top: Radius.circular(14)),
+                                onTap: () {
+                                  Navigator.of(context).push(
+                                    MaterialPageRoute(
+                                      builder: (_) => DokterInformasiProfileScreen(
+                                        doctorName: currentName,
+                                        specialty: currentSpecialty,
                                       ),
                                     ),
+                                  );
+                                },
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
+                                  child: Row(
+                                    children: [
+                                      const Icon(
+                                        Icons.person_outline_rounded,
+                                        color: _darkGreen,
+                                        size: 24,
+                                      ),
+                                      const SizedBox(width: 14),
+                                      Expanded(
+                                        child: Text(
+                                          'Profile Dokter',
+                                          style: GoogleFonts.inter(
+                                            fontSize: 15,
+                                            fontWeight: FontWeight.w600,
+                                            color: const Color(0xFF0F172A),
+                                          ),
+                                        ),
+                                      ),
+                                      const Icon(
+                                        Icons.chevron_right_rounded,
+                                        color: Color(0xFF94A3B8),
+                                        size: 22,
+                                      ),
+                                    ],
                                   ),
-                                  const Icon(
-                                    Icons.chevron_right_rounded,
-                                    color: Color(0xFF94A3B8),
-                                    size: 22,
-                                  ),
-                                ],
+                                ),
                               ),
-                            ),
+                              const Divider(height: 1, indent: 16, endIndent: 16, color: Color(0xFFF1F5F9)),
+                              InkWell(
+                                borderRadius: const BorderRadius.vertical(bottom: Radius.circular(14)),
+                                onTap: () {
+                                  Navigator.of(context).push(
+                                    MaterialPageRoute(
+                                      builder: (_) => DokterJadwalPraktikScreen(
+                                        doctorName: currentName,
+                                      ),
+                                    ),
+                                  );
+                                },
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
+                                  child: Row(
+                                    children: [
+                                      const Icon(
+                                        Icons.edit_calendar_rounded,
+                                        color: _darkGreen,
+                                        size: 24,
+                                      ),
+                                      const SizedBox(width: 14),
+                                      Expanded(
+                                        child: Text(
+                                          'Atur Jadwal Praktik',
+                                          style: GoogleFonts.inter(
+                                            fontSize: 15,
+                                            fontWeight: FontWeight.w600,
+                                            color: const Color(0xFF0F172A),
+                                          ),
+                                        ),
+                                      ),
+                                      const Icon(
+                                        Icons.chevron_right_rounded,
+                                        color: Color(0xFF94A3B8),
+                                        size: 22,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       ),
@@ -392,66 +437,38 @@ class _DokterProfileScreenState extends State<DokterProfileScreen> {
       final picker = ImagePicker();
       final picked = await picker.pickImage(
         source: source,
-        maxWidth: 1024,
-        maxHeight: 1024,
-        imageQuality: 85,
+        maxWidth: 720,
+        maxHeight: 720,
+        imageQuality: 80,
       );
       if (picked == null) return;
       final file = File(picked.path);
       profileState.updateAvatar(type: 'file', path: file.path);
+      await profileState.saveLocalProfileCache();
 
       // Update local user cache
       final user = await StorageService().getUser();
       if (user != null) {
-        final updated = UserModel(
-          id: user.id,
-          nama: user.nama,
-          email: user.email,
-          noHp: user.noHp,
-          alamat: user.alamat,
-          jenisKelamin: user.jenisKelamin,
-          nik: user.nik,
-          fotoProfile: file.path,
-          firebaseUid: user.firebaseUid,
-          authProvider: user.authProvider,
-          role: user.role,
-          spesialisasi: user.spesialisasi,
-          instansi: user.instansi,
-          noStr: user.noStr,
-          noSip: user.noSip,
-          tanggalLahir: user.tanggalLahir,
-          golonganDarah: user.golonganDarah,
-        );
-        await StorageService().saveUser(updated);
+        await StorageService().saveUser(user.copyWith(fotoProfile: file.path));
       }
 
-      final res = await DokterApiService().updateFotoProfil(file);
-      final newUrl = res.data?['foto_profile'] ?? res.data?['foto_profil'] ?? res.data?['foto'] ?? res.data?['url'];
+      final res = await DokterApiService().updateFotoProfil(
+        file,
+        doctorName: profileState.doctorName,
+      );
+      final newUrl = res.data?['foto_profile'] ??
+          res.data?['foto_profil'] ??
+          res.data?['foto_url'] ??
+          res.data?['foto'] ??
+          res.data?['url'];
       if (newUrl != null && newUrl.toString().isNotEmpty) {
-        final resolvedUrl = ApiConfig.resolveImageUrl(newUrl.toString());
-        profileState.updateAvatar(type: 'network', path: resolvedUrl);
-        final user = await StorageService().getUser();
-        if (user != null) {
-          final updated = UserModel(
-            id: user.id,
-            nama: user.nama,
-            email: user.email,
-            noHp: user.noHp,
-            alamat: user.alamat,
-            jenisKelamin: user.jenisKelamin,
-            nik: user.nik,
-            fotoProfile: resolvedUrl,
-            firebaseUid: user.firebaseUid,
-            authProvider: user.authProvider,
-            role: user.role,
-            spesialisasi: user.spesialisasi,
-            instansi: user.instansi,
-            noStr: user.noStr,
-            noSip: user.noSip,
-            tanggalLahir: user.tanggalLahir,
-            golonganDarah: user.golonganDarah,
+        profileState.syncFromUser(avatar: newUrl.toString());
+        await profileState.saveLocalProfileCache();
+        final latestUser = await StorageService().getUser();
+        if (latestUser != null) {
+          await StorageService().saveUser(
+            latestUser.copyWith(fotoProfile: profileState.avatarPath),
           );
-          await StorageService().saveUser(updated);
         }
       }
 
@@ -603,29 +620,42 @@ class _DokterProfileScreenState extends State<DokterProfileScreen> {
                 scrollDirection: Axis.horizontal,
                 padding: const EdgeInsets.symmetric(horizontal: 8),
                 itemCount: profileState.presetAvatars.length,
-                separatorBuilder: (_, __) => const SizedBox(width: 14),
+                separatorBuilder: (_, _) => const SizedBox(width: 14),
                 itemBuilder: (context, idx) {
                   final item = profileState.presetAvatars[idx];
                   final isSelected = profileState.avatarPath == item['path'];
 
                   return GestureDetector(
-                    onTap: () {
+                    onTap: () async {
                       Navigator.pop(ctx);
                       profileState.updateAvatar(
                         type: item['type']!,
                         path: item['path']!,
                       );
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text(
-                            'Avatar ${item['name']} berhasil diterapkan!',
-                            style: GoogleFonts.inter(fontWeight: FontWeight.w600),
-                          ),
-                          backgroundColor: _darkGreen,
-                          behavior: SnackBarBehavior.floating,
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                        ),
+                      await profileState.saveLocalProfileCache();
+                      final u = await StorageService().getUser();
+                      if (u != null) {
+                        await StorageService().saveUser(
+                          u.copyWith(fotoProfile: item['path']!),
+                        );
+                      }
+                      await DokterApiService().updateFotoProfil(
+                        item['path']!,
+                        doctorName: profileState.doctorName,
                       );
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              'Avatar ${item['name']} berhasil diterapkan!',
+                              style: GoogleFonts.inter(fontWeight: FontWeight.w600),
+                            ),
+                            backgroundColor: _darkGreen,
+                            behavior: SnackBarBehavior.floating,
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                          ),
+                        );
+                      }
                     },
                     child: Container(
                       width: 58,
@@ -678,20 +708,31 @@ class _DokterProfileScreenState extends State<DokterProfileScreen> {
                   color: const Color(0xFFDC2626),
                 ),
               ),
-              onTap: () {
+              onTap: () async {
                 Navigator.pop(ctx);
                 profileState.resetAvatar();
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text(
-                      'Foto profil berhasil dihapus (avatar bawaan)',
-                      style: GoogleFonts.inter(fontWeight: FontWeight.w600),
-                    ),
-                    backgroundColor: const Color(0xFFDC2626),
-                    behavior: SnackBarBehavior.floating,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                  ),
+                await profileState.saveLocalProfileCache();
+                final u = await StorageService().getUser();
+                if (u != null) {
+                  await StorageService().saveUser(u.copyWith(fotoProfile: ''));
+                }
+                await DokterApiService().updateFotoProfil(
+                  '',
+                  doctorName: profileState.doctorName,
                 );
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        'Foto profil berhasil dihapus (avatar bawaan)',
+                        style: GoogleFonts.inter(fontWeight: FontWeight.w600),
+                      ),
+                      backgroundColor: const Color(0xFFDC2626),
+                      behavior: SnackBarBehavior.floating,
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                  );
+                }
               },
             ),
           ],

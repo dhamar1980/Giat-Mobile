@@ -1,5 +1,8 @@
+import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import '../../../config/api_config.dart';
 import '../../../services/storage_service.dart';
 import '../../../services/dokter_api_service.dart';
 
@@ -592,13 +595,289 @@ class DokterMockData {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// STATE PROFIL DOKTER (Reaktif untuk Foto Profil & Informasi Dokter)
+// MODEL JADWAL PRAKTIK HARIAN DOKTER (Sinkron ke Booking Konsultasi Pasien)
+// ─────────────────────────────────────────────────────────────────────────────
+
+class DokterDayPracticeSchedule {
+  final String dayKey; // 'senin' .. 'minggu'
+  final String dayName; // 'Senin' .. 'Minggu'
+  final String shortDay; // 'S', 'S', 'R', 'K', 'J', 'S', 'M'
+  final int weekday; // 1 = Senin .. 7 = Minggu (sesuai DateTime.weekday)
+  bool isOpen;
+  String openTime; // '09:00'
+  String closeTime; // '16:00'
+  List<String> slots; // ['09.00', '10.00', '11.00', '13.00', ...]
+
+  DokterDayPracticeSchedule({
+    required this.dayKey,
+    required this.dayName,
+    required this.shortDay,
+    required this.weekday,
+    required this.isOpen,
+    required this.openTime,
+    required this.closeTime,
+    required List<String> slots,
+  }) : slots = normalizeAndSortSlots(slots);
+
+  DokterDayPracticeSchedule copy() {
+    return DokterDayPracticeSchedule(
+      dayKey: dayKey,
+      dayName: dayName,
+      shortDay: shortDay,
+      weekday: weekday,
+      isOpen: isOpen,
+      openTime: openTime,
+      closeTime: closeTime,
+      slots: List<String>.from(slots),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'hari': dayKey,
+        'day_name': dayName,
+        'short_day': shortDay,
+        'weekday': weekday,
+        'is_open': isOpen,
+        'jam_buka': normalizeTimeColon(openTime),
+        'jam_tutup': normalizeTimeColon(closeTime),
+        'slots': normalizeAndSortSlots(slots),
+      };
+
+  static const List<Map<String, dynamic>> dayDefinitions = [
+    {'key': 'senin', 'name': 'Senin', 'short': 'S', 'weekday': 1},
+    {'key': 'selasa', 'name': 'Selasa', 'short': 'S', 'weekday': 2},
+    {'key': 'rabu', 'name': 'Rabu', 'short': 'R', 'weekday': 3},
+    {'key': 'kamis', 'name': 'Kamis', 'short': 'K', 'weekday': 4},
+    {'key': 'jumat', 'name': 'Jumat', 'short': 'J', 'weekday': 5},
+    {'key': 'sabtu', 'name': 'Sabtu', 'short': 'S', 'weekday': 6},
+    {'key': 'minggu', 'name': 'Minggu', 'short': 'M', 'weekday': 7},
+  ];
+
+  static String normalizeTimeColon(String raw, {String fallback = '09:00'}) {
+    final m = RegExp(r'(\d{1,2})[:.](\d{1,2})').firstMatch(raw.trim());
+    if (m == null) return fallback;
+    final h = (int.tryParse(m.group(1)!) ?? 9).clamp(0, 23).toString().padLeft(2, '0');
+    final min = (int.tryParse(m.group(2)!) ?? 0).clamp(0, 59).toString().padLeft(2, '0');
+    return '$h:$min';
+  }
+
+  static String normalizeSlotDot(String raw, {String fallback = '09.00'}) {
+    final m = RegExp(r'(\d{1,2})[:.](\d{1,2})').firstMatch(raw.trim());
+    if (m == null) return fallback;
+    final h = (int.tryParse(m.group(1)!) ?? 9).clamp(0, 23).toString().padLeft(2, '0');
+    final min = (int.tryParse(m.group(2)!) ?? 0).clamp(0, 59).toString().padLeft(2, '0');
+    return '$h.$min';
+  }
+
+  static int _slotMinutes(String slot) {
+    final m = RegExp(r'(\d{1,2})[:.](\d{1,2})').firstMatch(slot.trim());
+    if (m == null) return 0;
+    final h = int.tryParse(m.group(1)!) ?? 0;
+    final min = int.tryParse(m.group(2)!) ?? 0;
+    return h * 60 + min;
+  }
+
+  static List<String> normalizeAndSortSlots(Iterable<dynamic> rawSlots) {
+    final set = <String>{};
+    for (final s in rawSlots) {
+      final str = s?.toString().trim() ?? '';
+      if (str.isEmpty) continue;
+      if (RegExp(r'^\d{1,2}[:.]\d{1,2}').hasMatch(str)) {
+        set.add(normalizeSlotDot(str));
+      }
+    }
+    final list = set.toList();
+    list.sort((a, b) => _slotMinutes(a).compareTo(_slotMinutes(b)));
+    return list;
+  }
+
+  /// Menghasilkan daftar slot jam konsultasi dari rentang jam buka s/d jam tutup
+  static List<String> generateSlotsBetween(
+    String openTime,
+    String closeTime, {
+    int intervalMinutes = 60,
+    bool skipLunchHour = true,
+  }) {
+    final startMin = _slotMinutes(openTime);
+    final endMin = _slotMinutes(closeTime);
+    if (endMin < startMin) return [normalizeSlotDot(openTime)];
+
+    final List<String> result = [];
+    int cursor = startMin;
+    while (cursor <= endMin) {
+      final h = cursor ~/ 60;
+      final m = cursor % 60;
+      if (!(skipLunchHour && h == 12 && m == 0)) {
+        result.add(
+          '${h.toString().padLeft(2, '0')}.${m.toString().padLeft(2, '0')}',
+        );
+      }
+      cursor += intervalMinutes;
+    }
+    return result;
+  }
+
+  static List<DokterDayPracticeSchedule> defaultWeeklySchedules() {
+    return dayDefinitions.map((def) {
+      final key = def['key'] as String;
+      final weekday = def['weekday'] as int;
+      if (weekday <= 5) {
+        return DokterDayPracticeSchedule(
+          dayKey: key,
+          dayName: def['name'] as String,
+          shortDay: def['short'] as String,
+          weekday: weekday,
+          isOpen: true,
+          openTime: '09:00',
+          closeTime: '16:00',
+          slots: const [
+            '09.00',
+            '10.00',
+            '11.00',
+            '13.00',
+            '14.00',
+            '15.00',
+            '16.00',
+          ],
+        );
+      } else if (weekday == 6) {
+        return DokterDayPracticeSchedule(
+          dayKey: key,
+          dayName: def['name'] as String,
+          shortDay: def['short'] as String,
+          weekday: weekday,
+          isOpen: true,
+          openTime: '09:00',
+          closeTime: '13:00',
+          slots: const ['09.00', '10.00', '11.00', '13.00'],
+        );
+      } else {
+        return DokterDayPracticeSchedule(
+          dayKey: key,
+          dayName: def['name'] as String,
+          shortDay: def['short'] as String,
+          weekday: weekday,
+          isOpen: false,
+          openTime: '09:00',
+          closeTime: '13:00',
+          slots: const [],
+        );
+      }
+    }).toList();
+  }
+
+  static List<DokterDayPracticeSchedule> parseWeeklyList(dynamic raw) {
+    final defaults = defaultWeeklySchedules();
+    if (raw == null) return defaults;
+
+    List<dynamic>? rawList;
+    if (raw is List) {
+      rawList = raw;
+    } else if (raw is String && raw.trim().startsWith('[')) {
+      try {
+        final decoded = jsonDecode(raw.trim());
+        if (decoded is List) rawList = decoded;
+      } catch (_) {}
+    }
+    if (rawList == null || rawList.isEmpty) return defaults;
+
+    final Map<String, Map<String, dynamic>> byKey = {};
+    for (final item in rawList) {
+      if (item is Map) {
+        final m = Map<String, dynamic>.from(item);
+        final key = (m['hari'] ?? m['day_key'] ?? m['day_name'] ?? m['dayName'] ?? '')
+            .toString()
+            .toLowerCase()
+            .trim();
+        if (key.isNotEmpty) {
+          byKey[key] = m;
+        }
+      }
+    }
+    if (byKey.isEmpty) return defaults;
+
+    return dayDefinitions.map((def) {
+      final key = def['key'] as String;
+      final fallbackDay = defaults.firstWhere((d) => d.dayKey == key);
+      final found = byKey[key];
+      if (found == null) return fallbackDay;
+
+      final isOpen = found['is_open'] == true || found['isOpen'] == true;
+      final openColon = normalizeTimeColon(
+        (found['jam_buka'] ?? found['openTime'] ?? fallbackDay.openTime).toString(),
+        fallback: fallbackDay.openTime,
+      );
+      final closeColon = normalizeTimeColon(
+        (found['jam_tutup'] ?? found['closeTime'] ?? fallbackDay.closeTime).toString(),
+        fallback: fallbackDay.closeTime,
+      );
+
+      List<String> parsedSlots;
+      if (found['slots'] is Iterable) {
+        parsedSlots = normalizeAndSortSlots(found['slots'] as Iterable);
+      } else if (isOpen) {
+        parsedSlots = generateSlotsBetween(openColon, closeColon);
+      } else {
+        parsedSlots = [];
+      }
+
+      return DokterDayPracticeSchedule(
+        dayKey: key,
+        dayName: def['name'] as String,
+        shortDay: def['short'] as String,
+        weekday: def['weekday'] as int,
+        isOpen: isOpen,
+        openTime: openColon,
+        closeTime: closeColon,
+        slots: parsedSlots,
+      );
+    }).toList();
+  }
+
+  /// Membuat ringkasan jadwal praktik seperti "Senin - Jumat, 09:00 - 16:00 • Sabtu, 09:00 - 13:00"
+  static String buildSummaryText(List<DokterDayPracticeSchedule> schedules) {
+    final openDays = schedules.where((d) => d.isOpen && d.slots.isNotEmpty).toList();
+    if (openDays.isEmpty) {
+      return 'Tidak menerima konsultasi sementara';
+    }
+
+    final List<String> segments = [];
+    int i = 0;
+    while (i < schedules.length) {
+      final cur = schedules[i];
+      if (!cur.isOpen || cur.slots.isEmpty) {
+        i++;
+        continue;
+      }
+      final sig = '${cur.openTime}-${cur.closeTime}';
+      int j = i;
+      while (j + 1 < schedules.length &&
+          schedules[j + 1].isOpen &&
+          schedules[j + 1].slots.isNotEmpty &&
+          '${schedules[j + 1].openTime}-${schedules[j + 1].closeTime}' == sig) {
+        j++;
+      }
+      final dayPart = (i == j)
+          ? cur.dayName
+          : '${schedules[i].dayName} - ${schedules[j].dayName}';
+      segments.add('$dayPart, ${cur.openTime} - ${cur.closeTime}');
+      i = j + 1;
+    }
+
+    return segments.join(' • ');
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// STATE PROFIL DOKTER (Reaktif untuk Foto Profil, Informasi & Jadwal Dokter)
 // ─────────────────────────────────────────────────────────────────────────────
 
 class DokterProfileState extends ChangeNotifier {
   static final DokterProfileState instance = DokterProfileState._internal();
   factory DokterProfileState() => instance;
   DokterProfileState._internal();
+
+  static const String _extraCacheKey = 'giat_dokter_profile_extra_v1';
 
   String _doctorName = '';
   String _specialty = '';
@@ -607,6 +886,15 @@ class DokterProfileState extends ChangeNotifier {
   String _institution = 'RSD dr. Soebandi Jember';
   String _practiceAddress = 'Jl. Dr. Soebandi No. 124, Patrang, Jember';
   String _practiceSchedule = 'Senin - Jumat, 09:00 - 17:00';
+  String _phone = '081234567890';
+  String _email = '';
+  int _consultationFee = 150000;
+  String _experience = '10 tahun';
+  String _bioText =
+      'Dokter yang memberikan layanan konsultasi kesehatan secara daring melalui GIAT. Berkomitmen untuk memberikan penanganan medis yang akurat dan empati bagi pasien dengan gangguan ginjal dan tekanan darah tinggi.';
+  List<DokterDayPracticeSchedule> _weeklySchedules =
+      DokterDayPracticeSchedule.defaultWeeklySchedules();
+
   double _latitude = -8.1518;
   double _longitude = 113.7153;
   bool _hasCustomCoordinates = false;
@@ -633,7 +921,7 @@ class DokterProfileState extends ChangeNotifier {
     notifyListeners();
   }
 
-  String avatarType = 'default'; // 'asset', 'network', 'default'
+  String avatarType = 'default'; // 'asset', 'network', 'file', 'memory', 'default'
   String avatarPath = '';
   String get avatarUrl => avatarPath;
 
@@ -693,6 +981,81 @@ class DokterProfileState extends ChangeNotifier {
     }
   }
 
+  String get phone => _phone;
+  set phone(String val) {
+    if (_phone != val) {
+      _phone = val;
+      notifyListeners();
+    }
+  }
+
+  String get email => _email;
+  set email(String val) {
+    if (_email != val) {
+      _email = val;
+      notifyListeners();
+    }
+  }
+
+  int get consultationFee => _consultationFee;
+  set consultationFee(int val) {
+    if (_consultationFee != val && val >= 0) {
+      _consultationFee = val;
+      notifyListeners();
+    }
+  }
+
+  String get formattedConsultationFee {
+    final digits = _consultationFee.toString().replaceAllMapped(
+          RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))'),
+          (m) => '${m[1]}.',
+        );
+    return 'Rp $digits';
+  }
+
+  String get experience => _experience;
+  set experience(String val) {
+    if (_experience != val) {
+      _experience = val;
+      notifyListeners();
+    }
+  }
+
+  String get bioText => _bioText;
+  set bioText(String val) {
+    if (_bioText != val) {
+      _bioText = val;
+      notifyListeners();
+    }
+  }
+
+  List<DokterDayPracticeSchedule> get weeklySchedules =>
+      _weeklySchedules.map((d) => d.copy()).toList();
+
+  void updateWeeklySchedules(List<DokterDayPracticeSchedule> updated) {
+    _weeklySchedules = updated.map((d) => d.copy()).toList();
+    _practiceSchedule = DokterDayPracticeSchedule.buildSummaryText(_weeklySchedules);
+    notifyListeners();
+  }
+
+  static String _detectAvatarType(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return 'default';
+    if (trimmed.startsWith('data:image/')) return 'memory';
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+      return 'network';
+    }
+    if (!trimmed.startsWith('assets/') && File(trimmed).existsSync()) {
+      return 'file';
+    }
+    if (trimmed.startsWith('assets/')) return 'asset';
+    final resolved = ApiConfig.resolveImageUrl(trimmed);
+    if (resolved.startsWith('http://') || resolved.startsWith('https://')) {
+      return 'network';
+    }
+    return 'asset';
+  }
+
   void syncFromUser({
     String? name,
     String? spec,
@@ -702,6 +1065,12 @@ class DokterProfileState extends ChangeNotifier {
     String? address,
     String? schedule,
     String? avatar,
+    String? phone,
+    String? email,
+    int? fee,
+    String? experience,
+    String? bioText,
+    List<DokterDayPracticeSchedule>? weeklySchedules,
   }) {
     bool changed = false;
     if (name != null && name.trim().isNotEmpty && _doctorName != name.trim()) {
@@ -728,26 +1097,86 @@ class DokterProfileState extends ChangeNotifier {
       _practiceAddress = address.trim();
       changed = true;
     }
-    if (schedule != null && schedule.trim().isNotEmpty && _practiceSchedule != schedule.trim()) {
+    if (phone != null && phone.trim().isNotEmpty && _phone != phone.trim()) {
+      _phone = phone.trim();
+      changed = true;
+    }
+    if (email != null && email.trim().isNotEmpty && _email != email.trim()) {
+      _email = email.trim();
+      changed = true;
+    }
+    if (fee != null && fee > 0 && _consultationFee != fee) {
+      _consultationFee = fee;
+      changed = true;
+    }
+    if (experience != null && experience.trim().isNotEmpty && _experience != experience.trim()) {
+      _experience = experience.trim();
+      changed = true;
+    }
+    if (bioText != null && bioText.trim().isNotEmpty && _bioText != bioText.trim()) {
+      _bioText = bioText.trim();
+      changed = true;
+    }
+    if (weeklySchedules != null && weeklySchedules.isNotEmpty) {
+      _weeklySchedules = weeklySchedules.map((d) => d.copy()).toList();
+      _practiceSchedule = DokterDayPracticeSchedule.buildSummaryText(_weeklySchedules);
+      changed = true;
+    } else if (schedule != null && schedule.trim().isNotEmpty && _practiceSchedule != schedule.trim()) {
       _practiceSchedule = schedule.trim();
       changed = true;
     }
     if (avatar != null && avatar.trim().isNotEmpty) {
-      if (avatar.startsWith('http')) {
-        avatarType = 'network';
-        avatarPath = avatar.trim();
-      } else {
-        avatarType = 'asset';
-        avatarPath = avatar.trim();
+      final trimmed = avatar.trim();
+      final detectedType = _detectAvatarType(trimmed);
+      final resolvedPath = detectedType == 'network'
+          ? ApiConfig.resolveImageUrl(trimmed)
+          : trimmed;
+      if (avatarType != detectedType || avatarPath != resolvedPath) {
+        avatarType = detectedType;
+        avatarPath = resolvedPath;
+        changed = true;
       }
-      changed = true;
     }
     if (changed) {
       notifyListeners();
     }
   }
 
-  /// Sinkronkan profil dokter dari StorageService dan API Backend
+  Future<void> saveLocalProfileCache() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final payload = {
+        'nama': _doctorName,
+        'spesialisasi': _specialty,
+        'no_str': _strNumber,
+        'no_sip': _sipNumber,
+        'institusi': _institution,
+        'alamat_praktik': _practiceAddress,
+        'jadwal_praktik': _practiceSchedule,
+        'no_hp': _phone,
+        'email': _email,
+        'tarif_konsultasi': _consultationFee,
+        'pengalaman': _experience,
+        'bio_text': _bioText,
+        'latitude': _latitude,
+        'longitude': _longitude,
+        'has_custom_coords': _hasCustomCoordinates,
+        'avatar_type': avatarType,
+        'avatar_path': avatarPath,
+        'jadwal_konsultasi': _weeklySchedules.map((d) => d.toJson()).toList(),
+      };
+      await prefs.setString(_extraCacheKey, jsonEncode(payload));
+    } catch (_) {}
+  }
+
+  Future<void> clearLocalProfileCache() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(_extraCacheKey);
+    } catch (_) {}
+  }
+
+  /// Sinkronkan profil dokter dari StorageService, cache lokal, dan API Backend / Supabase
   Future<void> loadProfile({String? fallbackName}) async {
     try {
       final savedUser = await StorageService().getUser();
@@ -758,10 +1187,36 @@ class DokterProfileState extends ChangeNotifier {
           str: savedUser.noStr,
           sip: savedUser.noSip,
           inst: savedUser.instansi,
+          phone: savedUser.noHp,
+          email: savedUser.email,
           avatar: savedUser.fotoProfile,
         );
       } else if (fallbackName != null && fallbackName.isNotEmpty) {
         syncFromUser(name: fallbackName);
+      }
+    } catch (_) {}
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final rawExtra = prefs.getString(_extraCacheKey);
+      if (rawExtra != null && rawExtra.isNotEmpty) {
+        final decoded = jsonDecode(rawExtra);
+        if (decoded is Map) {
+          final m = Map<String, dynamic>.from(decoded);
+          final cachedSchedules = m['jadwal_konsultasi'] != null
+              ? DokterDayPracticeSchedule.parseWeeklyList(m['jadwal_konsultasi'])
+              : null;
+          syncFromUser(
+            address: m['alamat_praktik']?.toString(),
+            schedule: m['jadwal_praktik']?.toString(),
+            phone: m['no_hp']?.toString(),
+            email: m['email']?.toString(),
+            fee: int.tryParse((m['tarif_konsultasi'] ?? '').toString()),
+            experience: m['pengalaman']?.toString(),
+            bioText: m['bio_text']?.toString(),
+            weeklySchedules: cachedSchedules,
+          );
+        }
       }
     } catch (_) {}
 
@@ -780,6 +1235,16 @@ class DokterProfileState extends ChangeNotifier {
         final fetchedAlamat = docObj['alamat_praktik'] ?? docObj['alamat'] ?? fetchedInst;
         final fetchedJadwal = docObj['jadwal_praktik'] ?? docObj['jam_operasional'];
         final fetchedAvatar = userObj?['foto_profile'] ?? userObj?['foto_profil'] ?? docObj['foto_profile'] ?? docObj['foto_profil'];
+        final fetchedPhone = docObj['no_hp'] ?? userObj?['no_hp'];
+        final fetchedEmail = userObj?['email'] ?? docObj['email'];
+        final fetchedFee = int.tryParse(
+          (docObj['tarif_konsultasi'] ?? '').toString().replaceAll(RegExp(r'[^0-9]'), ''),
+        );
+        final fetchedExp = docObj['pengalaman'] ?? docObj['experience'];
+        final fetchedBioText = docObj['bio_text'] ?? docObj['tentang_dokter'];
+        final fetchedWeekly = docObj['jadwal_konsultasi'] != null
+            ? DokterDayPracticeSchedule.parseWeeklyList(docObj['jadwal_konsultasi'])
+            : null;
         final fetchedLat = double.tryParse((docObj['latitude'] ?? '').toString());
         final fetchedLng = double.tryParse((docObj['longitude'] ?? '').toString());
 
@@ -797,6 +1262,12 @@ class DokterProfileState extends ChangeNotifier {
           address: _hasCustomCoordinates ? _practiceAddress : fetchedAlamat?.toString(),
           schedule: fetchedJadwal?.toString(),
           avatar: fetchedAvatar?.toString(),
+          phone: fetchedPhone?.toString(),
+          email: fetchedEmail?.toString(),
+          fee: fetchedFee,
+          experience: fetchedExp?.toString(),
+          bioText: fetchedBioText?.toString(),
+          weeklySchedules: fetchedWeekly,
         );
       }
     } catch (_) {}
@@ -842,54 +1313,86 @@ class DokterProfileState extends ChangeNotifier {
     notifyListeners();
   }
 
-  Widget buildAvatarWidget({double size = 96, double iconSize = 48}) {
-    if (avatarType == 'default' || avatarPath.isEmpty) {
-      return Container(
-        width: size,
-        height: size,
-        color: const Color(0xFFDCFCE7),
-        child: Icon(Icons.person_rounded, size: iconSize, color: const Color(0xFF065A37)),
-      );
-    } else if (avatarType == 'file' || File(avatarPath).existsSync()) {
+  /// Helper universal untuk me-render foto profil dokter (Data URI base64, File lokal, Network URL, maupun Asset)
+  static Widget buildAnyDoctorAvatar(
+    String? rawPath, {
+    String? explicitType,
+    double width = 96,
+    double height = 96,
+    double iconSize = 48,
+    BoxFit fit = BoxFit.cover,
+  }) {
+    Widget fallback() => Container(
+          width: width,
+          height: height,
+          color: const Color(0xFFDCFCE7),
+          child: Icon(
+            Icons.person_rounded,
+            size: iconSize,
+            color: const Color(0xFF065A37),
+          ),
+        );
+
+    final trimmed = rawPath?.trim() ?? '';
+    final type = explicitType ?? _detectAvatarType(trimmed);
+    if (type == 'default' || trimmed.isEmpty) {
+      return fallback();
+    }
+
+    if (type == 'memory' || trimmed.startsWith('data:image/')) {
+      try {
+        final commaIdx = trimmed.indexOf(',');
+        final b64 = commaIdx != -1 ? trimmed.substring(commaIdx + 1) : trimmed;
+        final bytes = base64Decode(b64);
+        return Image.memory(
+          bytes,
+          width: width,
+          height: height,
+          fit: fit,
+          errorBuilder: (_, _, _) => fallback(),
+        );
+      } catch (_) {
+        return fallback();
+      }
+    }
+
+    if (type == 'file' || (!trimmed.startsWith('http') && !trimmed.startsWith('assets/') && File(trimmed).existsSync())) {
       return Image.file(
-        File(avatarPath),
-        width: size,
-        height: size,
-        fit: BoxFit.cover,
-        errorBuilder: (c, e, s) => Container(
-          width: size,
-          height: size,
-          color: const Color(0xFFDCFCE7),
-          child: Icon(Icons.person_rounded, size: iconSize, color: const Color(0xFF065A37)),
-        ),
-      );
-    } else if (avatarType == 'network' || avatarPath.startsWith('http')) {
-      return Image.network(
-        avatarPath,
-        width: size,
-        height: size,
-        fit: BoxFit.cover,
-        errorBuilder: (c, e, s) => Container(
-          width: size,
-          height: size,
-          color: const Color(0xFFDCFCE7),
-          child: Icon(Icons.person_rounded, size: iconSize, color: const Color(0xFF065A37)),
-        ),
-      );
-    } else {
-      return Image.asset(
-        avatarPath,
-        width: size,
-        height: size,
-        fit: BoxFit.cover,
-        errorBuilder: (c, e, s) => Container(
-          width: size,
-          height: size,
-          color: const Color(0xFFDCFCE7),
-          child: Icon(Icons.person_rounded, size: iconSize, color: const Color(0xFF065A37)),
-        ),
+        File(trimmed),
+        width: width,
+        height: height,
+        fit: fit,
+        errorBuilder: (_, _, _) => fallback(),
       );
     }
+
+    if (type == 'network' || trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+      return Image.network(
+        ApiConfig.resolveImageUrl(trimmed),
+        width: width,
+        height: height,
+        fit: fit,
+        errorBuilder: (_, _, _) => fallback(),
+      );
+    }
+
+    return Image.asset(
+      trimmed,
+      width: width,
+      height: height,
+      fit: fit,
+      errorBuilder: (_, _, _) => fallback(),
+    );
+  }
+
+  Widget buildAvatarWidget({double size = 96, double iconSize = 48}) {
+    return buildAnyDoctorAvatar(
+      avatarPath,
+      explicitType: avatarType,
+      width: size,
+      height: size,
+      iconSize: iconSize,
+    );
   }
 }
 

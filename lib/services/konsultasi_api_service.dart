@@ -92,7 +92,26 @@ class KonsultasiApiService {
   }
 
   /// GET /konsultasi/dokter/{id}
-  Future<ApiResponse<Map<String, dynamic>>> getDokterDetail(dynamic id) async {
+  Future<ApiResponse<Map<String, dynamic>>> getDokterDetail(
+    dynamic id, {
+    String? doctorName,
+  }) async {
+    if (!_isTest) {
+      try {
+        final idStr = id?.toString().trim() ?? '';
+        final sbDoc = await SupabaseAdminService.instance.fetchDokterProfile(
+          dokterId: idStr.length >= 30 ? idStr : null,
+          doctorName: doctorName ?? (idStr.length < 30 ? idStr : null),
+        );
+        if (sbDoc != null) {
+          return ApiResponse.success(
+            message: 'Berhasil memuat profil & jadwal dokter dari Supabase.',
+            data: sbDoc,
+            statusCode: 200,
+          );
+        }
+      } catch (_) {}
+    }
     try {
       final response = await _client.dio.get('/konsultasi/dokter/$id');
       return ApiResponse.success(
@@ -106,6 +125,18 @@ class KonsultasiApiService {
         statusCode: e is DioException ? e.response?.statusCode : null,
       );
     }
+  }
+
+  /// Mengambil daftar slot jam konsultasi dokter yang telah dibooking pasien pada tanggal mendatang
+  Future<Map<String, List<String>>> getBookedSlotsForDoctor({
+    dynamic doctorId,
+    String? doctorName,
+  }) async {
+    if (_isTest) return {};
+    return SupabaseAdminService.instance.fetchDoctorBookedTimeSlots(
+      dokterId: doctorId?.toString(),
+      doctorName: doctorName,
+    );
   }
 
   /// GET /midtrans/config
@@ -332,7 +363,7 @@ class KonsultasiApiService {
           return ApiResponse.success(
             message: 'Berhasil memuat rincian chat dan jadwal konsultasi dari Supabase.',
             data: {
-              if (scheduleInfo != null) 'konsultasi': scheduleInfo,
+              'konsultasi': ?scheduleInfo,
               'messages': msgs,
             },
             statusCode: 200,

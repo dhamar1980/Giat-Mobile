@@ -6,8 +6,6 @@ import 'package:google_fonts/google_fonts.dart';
 import 'konsultasi_chat_screen.dart';
 import 'dokter_detail_screen.dart';
 import 'jadwalkan_konsultasi_screen.dart';
-import '../profile/profile_pasien_screen.dart';
-import '../notifikasi/pasien_notifikasi_screen.dart';
 import '../widgets/pasien_bottom_navbar.dart';
 import '../../../widgets/giat_background.dart';
 import '../../../widgets/app_brand_title.dart';
@@ -16,6 +14,7 @@ import '../../../services/konsultasi_api_service.dart';
 import '../../../utils/time_utils.dart';
 import '../../../config/api_config.dart';
 import '../../../widgets/app_top_action_pill.dart';
+import '../../dokter/models/dokter_models.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // KONSULTASI: DAFTAR DOKTER & KONSULTASI SAYA (Sesuai Desain Figma)
@@ -115,12 +114,15 @@ class _DokterListScreenState extends State<DokterListScreen> {
       'hospital': institusi,
       'institusi': institusi,
       'price': formattedPrice,
-      'schedule': TimeUtils.replaceTimezoneSuffix(raw['schedule']?.toString() ?? 'Tersedia Hari Ini, 14:00 WIB'),
+      'schedule': TimeUtils.replaceTimezoneSuffix(
+        (raw['jadwal_praktik'] ?? raw['schedule'] ?? 'Tersedia Hari Ini, 14:00 WIB')
+            .toString(),
+      ),
       'isOnline': raw['isOnline'] ?? true,
       'isVerified': raw['isVerified'] ?? true,
       'isOngoing': raw['isOngoing'] ?? false,
       'status': raw['status'] ?? 'Online Sekarang',
-      'experience': raw['experience'] ?? '8 tahun',
+      'experience': (raw['pengalaman'] ?? raw['experience'] ?? '8 tahun').toString(),
       'rating': raw['rating'] != null ? double.tryParse(raw['rating'].toString()) ?? 4.9 : 4.9,
       'bio': raw['bio'] ?? '',
     };
@@ -1170,12 +1172,11 @@ class _DokterListScreenState extends State<DokterListScreen> {
                     ClipRRect(
                       borderRadius: BorderRadius.circular(12),
                       child: avatarUrl.isNotEmpty
-                          ? Image.network(
+                          ? DokterProfileState.buildAnyDoctorAvatar(
                               avatarUrl,
                               width: 58,
                               height: 58,
-                              fit: BoxFit.cover,
-                              errorBuilder: (_, _, _) => _buildAvatarPlaceholder(),
+                              iconSize: 32,
                             )
                           : _buildAvatarPlaceholder(),
                     ),
@@ -1432,13 +1433,12 @@ class _DokterListScreenState extends State<DokterListScreen> {
                     // Avatar
                     ClipRRect(
                       borderRadius: BorderRadius.circular(12),
-                      child: avatarUrl.isNotEmpty && (avatarUrl.startsWith('http://') || avatarUrl.startsWith('https://'))
-                          ? Image.network(
+                      child: avatarUrl.isNotEmpty
+                          ? DokterProfileState.buildAnyDoctorAvatar(
                               avatarUrl,
                               width: 58,
                               height: 58,
-                              fit: BoxFit.cover,
-                              errorBuilder: (_, _, _) => _buildAvatarPlaceholder(),
+                              iconSize: 32,
                             )
                           : _buildAvatarPlaceholder(),
                     ),
@@ -1517,15 +1517,19 @@ class _DokterListScreenState extends State<DokterListScreen> {
                         color: Color(0xFF16A34A),
                       ),
                       const SizedBox(width: 6),
-                      Text(
-                        schedule,
-                        style: GoogleFonts.inter(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w500,
-                          color: const Color(0xFF1E293B),
+                      Expanded(
+                        child: Text(
+                          schedule,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: GoogleFonts.inter(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                            color: const Color(0xFF1E293B),
+                          ),
                         ),
                       ),
-                      const Spacer(),
+                      const SizedBox(width: 8),
                       Text(
                         'Biaya: ',
                         style: GoogleFonts.inter(

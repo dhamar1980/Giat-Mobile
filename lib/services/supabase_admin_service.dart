@@ -3270,6 +3270,16 @@ class SupabaseAdminService {
         : '-';
     map['alamat_praktik'] = alamatPraktik;
     map['jadwal_praktik'] = jadwalPraktik;
+    if (bioMeta['jadwal_konsultasi'] != null) {
+      map['jadwal_konsultasi'] = bioMeta['jadwal_konsultasi'];
+    }
+    if (bioMeta['pengalaman'] != null && bioMeta['pengalaman'].toString().trim().isNotEmpty) {
+      map['pengalaman'] = bioMeta['pengalaman'].toString().trim();
+      map['experience'] = map['pengalaman'];
+    }
+    if (bioMeta['bio_text'] != null && bioMeta['bio_text'].toString().trim().isNotEmpty) {
+      map['bio_text'] = bioMeta['bio_text'].toString().trim();
+    }
     map['latitude'] = double.tryParse((bioMeta['latitude'] ?? '').toString()) ?? rsPoint.latitude;
     map['longitude'] = double.tryParse((bioMeta['longitude'] ?? '').toString()) ?? rsPoint.longitude;
     map['notif_chat'] = bioMeta['notif_chat'] is bool ? bioMeta['notif_chat'] : true;
@@ -3301,12 +3311,25 @@ class SupabaseAdminService {
     final noHp = (data['no_hp'] ?? data['phone'] ?? current['no_hp'] ?? '').toString().trim();
     final email = (data['email'] ?? current['email'] ?? '').toString().trim();
     final fotoProfile = (data['foto_profile'] ?? data['foto_profil'] ?? data['photo_url'] ?? current['foto_profile'])?.toString().trim();
+    final rawTarif = data['tarif_konsultasi'] ?? data['biaya_konsultasi'] ?? current['tarif_konsultasi'];
+    final tarifKonsultasi = int.tryParse(
+      (rawTarif ?? '').toString().replaceAll(RegExp(r'[^0-9]'), ''),
+    );
 
     if (data.containsKey('alamat_praktik') || data.containsKey('practice_address')) {
       currentBioMeta['alamat_praktik'] = (data['alamat_praktik'] ?? data['practice_address'] ?? '').toString().trim();
     }
     if (data.containsKey('jadwal_praktik') || data.containsKey('practice_schedule')) {
       currentBioMeta['jadwal_praktik'] = (data['jadwal_praktik'] ?? data['practice_schedule'] ?? '').toString().trim();
+    }
+    if (data.containsKey('jadwal_konsultasi')) {
+      currentBioMeta['jadwal_konsultasi'] = data['jadwal_konsultasi'];
+    }
+    if (data.containsKey('pengalaman') || data.containsKey('experience')) {
+      currentBioMeta['pengalaman'] = (data['pengalaman'] ?? data['experience'] ?? '').toString().trim();
+    }
+    if (data.containsKey('bio_text') || data.containsKey('tentang_dokter')) {
+      currentBioMeta['bio_text'] = (data['bio_text'] ?? data['tentang_dokter'] ?? '').toString().trim();
     }
     if (data.containsKey('latitude') && data['latitude'] != null) {
       currentBioMeta['latitude'] = double.tryParse(data['latitude'].toString());
@@ -3325,6 +3348,7 @@ class SupabaseAdminService {
           no_str = @noStr,
           no_sip = @noSip,
           no_hp = CASE WHEN @noHp = '' THEN no_hp ELSE @noHp END,
+          tarif_konsultasi = COALESCE(@tarif, tarif_konsultasi),
           foto_profile = COALESCE(@fotoProfile, foto_profile),
           bio = @bio,
           updated_at = NOW()
@@ -3338,6 +3362,7 @@ class SupabaseAdminService {
         'noStr': noStr,
         'noSip': noSip,
         'noHp': noHp,
+        'tarif': (tarifKonsultasi != null && tarifKonsultasi > 0) ? tarifKonsultasi : null,
         'fotoProfile': (fotoProfile != null && fotoProfile.isNotEmpty) ? fotoProfile : null,
         'bio': newBioJson,
       },
@@ -3369,6 +3394,9 @@ class SupabaseAdminService {
             noHp: noHp.isNotEmpty ? noHp : savedUser.noHp,
             fotoProfile: (fotoProfile != null && fotoProfile.isNotEmpty) ? fotoProfile : savedUser.fotoProfile,
             spesialisasi: spesialisasi,
+            instansi: institusi,
+            noStr: noStr,
+            noSip: noSip,
           ),
         );
       }
@@ -3378,6 +3406,7 @@ class SupabaseAdminService {
   }
 
   /// Memperbarui foto profil dokter di tabel `dokter` Supabase
+  /// (Otomatis mengonversi file foto lokal kamera/galeri menjadi Data URI base64 agar tampil lintas perangkat)
   Future<Map<String, dynamic>?> updateDokterPhoto(
     String fileOrUrl, {
     String? dokterId,
@@ -3388,8 +3417,21 @@ class SupabaseAdminService {
     final docId = await resolveCurrentDokterId(overrideDokterId: dokterId, doctorName: doctorName);
     if (docId == null) return null;
 
-    final cleanVal = fileOrUrl.trim();
-    if (cleanVal.isEmpty) return null;
+    String cleanVal = fileOrUrl.trim();
+    if (cleanVal.isNotEmpty &&
+        !cleanVal.startsWith('http') &&
+        !cleanVal.startsWith('assets/') &&
+        !cleanVal.startsWith('data:image/')) {
+      try {
+        final localFile = File(cleanVal);
+        if (localFile.existsSync()) {
+          final bytes = await localFile.readAsBytes();
+          final lower = cleanVal.toLowerCase();
+          final mime = lower.endsWith('.png') ? 'image/png' : 'image/jpeg';
+          cleanVal = 'data:$mime;base64,${base64Encode(bytes)}';
+        }
+      } catch (_) {}
+    }
 
     try {
       await _exec('ALTER TABLE dokter ALTER COLUMN foto_profile TYPE TEXT');
@@ -3404,7 +3446,7 @@ class SupabaseAdminService {
       ''',
       parameters: {
         'id': docId,
-        'foto': cleanVal,
+        'foto': cleanVal.isNotEmpty ? cleanVal : null,
       },
     );
 
@@ -6526,6 +6568,20 @@ class SupabaseAdminService {
         m['alamat_praktik'] = (bioMeta['alamat_praktik']?.toString().trim().isNotEmpty == true)
             ? bioMeta['alamat_praktik'].toString().trim()
             : rsPoint.alamat;
+        if (bioMeta['jadwal_praktik'] != null && bioMeta['jadwal_praktik'].toString().trim().isNotEmpty) {
+          m['jadwal_praktik'] = bioMeta['jadwal_praktik'].toString().trim();
+          m['schedule'] = m['jadwal_praktik'];
+        }
+        if (bioMeta['jadwal_konsultasi'] != null) {
+          m['jadwal_konsultasi'] = bioMeta['jadwal_konsultasi'];
+        }
+        if (bioMeta['pengalaman'] != null && bioMeta['pengalaman'].toString().trim().isNotEmpty) {
+          m['pengalaman'] = bioMeta['pengalaman'].toString().trim();
+          m['experience'] = m['pengalaman'];
+        }
+        if (bioMeta['bio_text'] != null && bioMeta['bio_text'].toString().trim().isNotEmpty) {
+          m['bio_text'] = bioMeta['bio_text'].toString().trim();
+        }
         m['latitude'] = double.tryParse((bioMeta['latitude'] ?? '').toString()) ?? rsPoint.latitude;
         m['longitude'] = double.tryParse((bioMeta['longitude'] ?? '').toString()) ?? rsPoint.longitude;
         list.add(m);
@@ -6534,6 +6590,65 @@ class SupabaseAdminService {
     } catch (e) {
       debugPrint('Error fetchAllDokterJemberList: $e');
       return [];
+    }
+  }
+
+  /// Mengambil daftar slot jam konsultasi dokter yang sudah dibooking pasien pada tanggal mendatang
+  /// Mengembalikan Map: {'YYYY-MM-DD': ['09.00', '14.00']}
+  Future<Map<String, List<String>>> fetchDoctorBookedTimeSlots({
+    String? dokterId,
+    String? doctorName,
+  }) async {
+    if (_isTest) return {};
+    try {
+      String? resolvedId;
+      if (dokterId != null && dokterId.trim().length >= 30) {
+        resolvedId = dokterId.trim();
+      } else if (doctorName != null && doctorName.trim().isNotEmpty) {
+        final byName = await _exec(
+          'SELECT TRIM(id_dokter) AS id FROM dokter WHERE LOWER(TRIM(nama)) ILIKE @nama LIMIT 1',
+          parameters: {'nama': '%${doctorName.trim().toLowerCase()}%'},
+        );
+        if (byName.isNotEmpty) {
+          resolvedId = byName.first.toColumnMap()['id']?.toString().trim();
+        }
+      }
+      if (resolvedId == null || resolvedId.isEmpty) return {};
+
+      final rows = await _exec(
+        '''
+        SELECT
+          DATE(k.tanggal_konsultasi)::text AS tgl,
+          k.jam_mulai::text AS jam_mulai
+        FROM konsultasi k
+        LEFT JOIN konsultasi_pembayaran kp ON TRIM(kp.id_konsultasi) = TRIM(k.id)
+        WHERE TRIM(k.id_dokter) = @docId
+          AND DATE(k.tanggal_konsultasi) >= CURRENT_DATE
+          AND LOWER(TRIM(COALESCE(k.status, ''))) NOT IN ('batal', 'dibatalkan', 'cancelled', 'selesai')
+          AND LOWER(TRIM(COALESCE(kp.status_bayar, 'lunas'))) NOT IN ('kadaluwarsa', 'expire', 'batal', 'cancel', 'deny')
+        ''',
+        parameters: {'docId': resolvedId},
+      );
+
+      final Map<String, List<String>> bookedByDate = {};
+      for (final r in rows) {
+        final m = _normalizeMap(r.toColumnMap());
+        final tgl = (m['tgl'] ?? '').toString().trim();
+        final jamRaw = (m['jam_mulai'] ?? '').toString().trim();
+        if (tgl.isEmpty || jamRaw.isEmpty) continue;
+        final match = RegExp(r'(\d{1,2})[:.](\d{1,2})').firstMatch(jamRaw);
+        if (match == null) continue;
+        final slotDot =
+            '${match.group(1)!.padLeft(2, '0')}.${match.group(2)!.padLeft(2, '0')}';
+        final list = bookedByDate.putIfAbsent(tgl, () => <String>[]);
+        if (!list.contains(slotDot)) {
+          list.add(slotDot);
+        }
+      }
+      return bookedByDate;
+    } catch (e) {
+      debugPrint('Error fetchDoctorBookedTimeSlots: $e');
+      return {};
     }
   }
 

@@ -1,14 +1,15 @@
 import 'dart:io';
-import 'package:giat/widgets/giat_background.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
-import '../profile/profile_pasien_screen.dart';
-import 'pembayaran_konsultasi_screen.dart';
+import 'package:giat/widgets/giat_background.dart';
+import '../../../services/konsultasi_api_service.dart';
 import '../../../utils/time_utils.dart';
 import '../../../widgets/app_top_action_pill.dart';
+import '../../dokter/models/dokter_models.dart';
+import 'pembayaran_konsultasi_screen.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
-// HALAMAN JADWALKAN KONSULTASI BARU (Sesuai Referensi UI GIAT)
+// HALAMAN JADWALKAN KONSULTASI BARU (Terintegrasi Jadwal Praktik Real Dokter)
 // ─────────────────────────────────────────────────────────────────────────────
 
 class JadwalkanKonsultasiScreen extends StatefulWidget {
@@ -22,7 +23,8 @@ class JadwalkanKonsultasiScreen extends StatefulWidget {
   });
 
   @override
-  State<JadwalkanKonsultasiScreen> createState() => _JadwalkanKonsultasiScreenState();
+  State<JadwalkanKonsultasiScreen> createState() =>
+      _JadwalkanKonsultasiScreenState();
 }
 
 class _JadwalkanKonsultasiScreenState extends State<JadwalkanKonsultasiScreen> {
@@ -34,7 +36,12 @@ class _JadwalkanKonsultasiScreenState extends State<JadwalkanKonsultasiScreen> {
   int _selectedDateIndex = 0;
   String _selectedTime = '14.00';
 
-  late final List<Map<String, dynamic>> _dateList = _generateUpcomingDates();
+  late Map<String, dynamic> _liveDoctor;
+  late bool _hasDynamicSchedule;
+  late List<DokterDayPracticeSchedule> _weeklySchedules;
+  Map<String, List<String>> _bookedSlotsByDate = {};
+  late List<Map<String, dynamic>> _dateList;
+  late List<Map<String, dynamic>> _timeSlots;
 
   static const List<String> _dayNamesId = [
     'Senin',
@@ -78,50 +85,128 @@ class _JadwalkanKonsultasiScreenState extends State<JadwalkanKonsultasiScreen> {
 
   bool get _isTest => Platform.environment.containsKey('FLUTTER_TEST');
 
-  late final List<Map<String, dynamic>> _timeSlots = _buildTimeSlots();
+  @override
+  void initState() {
+    super.initState();
+    _liveDoctor = Map<String, dynamic>.from(widget.doctor ?? const {});
+    final hasPassedCustomSchedule = _liveDoctor['jadwal_konsultasi'] != null;
+    _hasDynamicSchedule = hasPassedCustomSchedule || !_isTest;
+    _weeklySchedules = DokterDayPracticeSchedule.parseWeeklyList(
+      _liveDoctor['jadwal_konsultasi'],
+    );
+    if (_liveDoctor['booked_slots_by_date'] is Map) {
+      final rawBooked = _liveDoctor['booked_slots_by_date'] as Map;
+      rawBooked.forEach((k, v) {
+        if (v is Iterable) {
+          _bookedSlotsByDate[k.toString()] =
+              DokterDayPracticeSchedule.normalizeAndSortSlots(v);
+        }
+      });
+    }
 
-  List<Map<String, dynamic>> _buildTimeSlots() {
-    final slots = <Map<String, dynamic>>[
-      {'time': '09.00', 'hour': 9, 'minute': 0, 'isAvailable': false, 'status': 'Penuh'},
-      {'time': '10.00', 'hour': 10, 'minute': 0, 'isAvailable': true, 'status': 'Tersedia'},
-      {'time': '11.00', 'hour': 11, 'minute': 0, 'isAvailable': false, 'status': 'Penuh'},
-      {'time': '13.00', 'hour': 13, 'minute': 0, 'isAvailable': true, 'status': 'Tersedia'},
-      {'time': '14.00', 'hour': 14, 'minute': 0, 'isAvailable': true, 'status': 'Dipilih'},
-      {'time': '15.00', 'hour': 15, 'minute': 0, 'isAvailable': true, 'status': 'Tersedia'},
-      {'time': '16.00', 'hour': 16, 'minute': 0, 'isAvailable': true, 'status': 'Tersedia'},
-    ];
+    _rebuildScheduleState(autoSelectFirstOpenDate: true);
+
     if (!_isTest) {
-      final now = DateTime.now();
-      final curHour = now.hour;
-      final curMin = now.minute >= 30 ? 30 : 0;
-      final curTimeStr =
-          '${curHour.toString().padLeft(2, '0')}.${curMin.toString().padLeft(2, '0')}';
-      final exists = slots.any((s) => s['time'] == curTimeStr);
-      if (!exists) {
-        slots.insert(0, {
-          'time': curTimeStr,
-          'hour': curHour,
-          'minute': curMin,
-          'isAvailable': true,
-          'status': 'Tersedia',
-        });
-      } else {
-        for (final s in slots) {
-          if (s['time'] == curTimeStr) {
-            s['isAvailable'] = true;
+      _fetchFreshDoctorSchedule();
+    }
+  }
+
+  Future<void> _fetchFreshDoctorSchedule() async {
+    try {
+      final docId = _liveDoctor['id_dokter'] ?? _liveDoctor['id'];
+      final docName =
+          (_liveDoctor['nama'] ?? _liveDoctor['name'])?.toString();
+
+      final results = await Future.wait([
+        KonsultasiApiService().getDokterDetail(docId, doctorName: docName),
+        KonsultasiApiService().getBookedSlotsForDoctor(
+          doctorId: docId,
+          doctorName: docName,
+        ),
+      ]);
+
+      if (!mounted) return;
+      final detailRes = results[0] as dynamic;
+      final bookedMap = results[1] as Map<String, List<String>>;
+
+      setState(() {
+        _bookedSlotsByDate = bookedMap;
+        if (detailRes.success == true && detailRes.data is Map<String, dynamic>) {
+          final fresh = detailRes.data as Map<String, dynamic>;
+          _liveDoctor = {
+            ..._liveDoctor,
+            ...fresh,
+            if (fresh['nama'] != null) 'name': fresh['nama'],
+            if (fresh['spesialisasi'] != null)
+              'specialty': fresh['spesialisasi'],
+            if (fresh['institusi'] != null) 'hospital': fresh['institusi'],
+            if (fresh['foto_profile'] != null &&
+                fresh['foto_profile'].toString().isNotEmpty)
+              'avatarUrl': fresh['foto_profile'],
+          };
+          if (fresh['tarif_konsultasi'] != null) {
+            final val = int.tryParse(
+              fresh['tarif_konsultasi']
+                  .toString()
+                  .replaceAll(RegExp(r'[^0-9]'), ''),
+            );
+            if (val != null && val > 0) {
+              final formatted = val.toString().replaceAllMapped(
+                    RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))'),
+                    (m) => '${m[1]}.',
+                  );
+              _liveDoctor['price'] = 'Rp $formatted';
+            }
           }
+          if (fresh['jadwal_konsultasi'] != null) {
+            _weeklySchedules = DokterDayPracticeSchedule.parseWeeklyList(
+              fresh['jadwal_konsultasi'],
+            );
+          }
+        }
+        _hasDynamicSchedule = true;
+        _rebuildScheduleState(autoSelectFirstOpenDate: false);
+      });
+    } catch (_) {}
+  }
+
+  DokterDayPracticeSchedule _scheduleForWeekday(int weekday) {
+    return _weeklySchedules.firstWhere(
+      (d) => d.weekday == weekday,
+      orElse: () => _weeklySchedules.first,
+    );
+  }
+
+  void _rebuildScheduleState({required bool autoSelectFirstOpenDate}) {
+    _dateList = _generateUpcomingDates();
+
+    if (autoSelectFirstOpenDate || _selectedDateIndex >= _dateList.length) {
+      final firstAvailIdx = _dateList.indexWhere(
+        (d) => d['isClosed'] != true && d['isFull'] != true,
+      );
+      _selectedDateIndex = firstAvailIdx != -1 ? firstAvailIdx : 0;
+    } else {
+      final cur = _dateList[_selectedDateIndex];
+      if (cur['isClosed'] == true || cur['isFull'] == true) {
+        final firstAvailIdx = _dateList.indexWhere(
+          (d) => d['isClosed'] != true && d['isFull'] != true,
+        );
+        if (firstAvailIdx != -1) {
+          _selectedDateIndex = firstAvailIdx;
         }
       }
     }
-    return slots;
+
+    _timeSlots = _buildTimeSlotsForDate(_selectedDateIndex);
+    _ensureValidSelectedTimeForDate(_selectedDateIndex);
   }
 
   List<Map<String, dynamic>> _generateUpcomingDates() {
     final now = DateTime.now();
+    final totalDays = _hasDynamicSchedule ? 7 : 6;
 
-    return List.generate(6, (idx) {
-      final dt = DateTime(now.year, now.month, now.day)
-          .add(Duration(days: idx));
+    return List.generate(totalDays, (idx) {
+      final dt = DateTime(now.year, now.month, now.day).add(Duration(days: idx));
       final dayName = _dayNamesId[dt.weekday - 1];
       final dayNum = dt.day.toString().padLeft(2, '0');
       final shortMonth = _monthShortId[dt.month - 1];
@@ -131,70 +216,222 @@ class _JadwalkanKonsultasiScreenState extends State<JadwalkanKonsultasiScreen> {
       final isToday =
           dt.year == now.year && dt.month == now.month && dt.day == now.day;
 
+      if (!_hasDynamicSchedule) {
+        return {
+          'day': dayName,
+          'date': '$dayNum $shortMonth',
+          'fullDate': '$dayName, $dayNum $fullMonth ${dt.year}',
+          'isoDate': isoDate,
+          'weekday': dt.weekday,
+          'isToday': isToday,
+          'isClosed': false,
+          'isFull': idx == 2,
+        };
+      }
+
+      final daySched = _scheduleForWeekday(dt.weekday);
+      final isClosed = !daySched.isOpen || daySched.slots.isEmpty;
+      bool isFull = false;
+      if (!isClosed) {
+        final bookedOnDate = _bookedSlotsByDate[isoDate] ?? const <String>[];
+        final openSlotCount = daySched.slots.where((slot) {
+          final parsed = _parseSlotHourMin(slot);
+          final past = isToday &&
+              !_isTest &&
+              _isTimePastNow(now, parsed.$1, parsed.$2);
+          final booked = bookedOnDate.contains(slot);
+          return !past && !booked;
+        }).length;
+        isFull = openSlotCount == 0;
+      }
+
       return {
         'day': dayName,
         'date': '$dayNum $shortMonth',
         'fullDate': '$dayName, $dayNum $fullMonth ${dt.year}',
         'isoDate': isoDate,
+        'weekday': dt.weekday,
         'isToday': isToday,
-        'isFull': idx == 2, // salah satu hari ditandai penuh sebagai variasi jadwal
+        'isClosed': isClosed,
+        'isFull': isFull,
       };
     });
   }
 
-  @override
-  void initState() {
-    super.initState();
-    _ensureValidSelectedTimeForDate(_selectedDateIndex);
+  (int, int) _parseSlotHourMin(String slot) {
+    final m = RegExp(r'(\d{1,2})[:.](\d{1,2})').firstMatch(slot.trim());
+    if (m == null) return (9, 0);
+    return (
+      int.tryParse(m.group(1)!) ?? 9,
+      int.tryParse(m.group(2)!) ?? 0,
+    );
+  }
+
+  bool _isTimePastNow(DateTime now, int slotHour, int slotMinute) {
+    final slotEndDt =
+        DateTime(now.year, now.month, now.day, slotHour, slotMinute)
+            .add(const Duration(minutes: 30));
+    return now.isAfter(slotEndDt);
+  }
+
+  List<Map<String, dynamic>> _buildTimeSlotsForDate(int dateIndex) {
+    if (!_hasDynamicSchedule) {
+      return <Map<String, dynamic>>[
+        {
+          'time': '09.00',
+          'hour': 9,
+          'minute': 0,
+          'isAvailable': false,
+          'status': 'Penuh',
+        },
+        {
+          'time': '10.00',
+          'hour': 10,
+          'minute': 0,
+          'isAvailable': true,
+          'status': 'Tersedia',
+        },
+        {
+          'time': '11.00',
+          'hour': 11,
+          'minute': 0,
+          'isAvailable': false,
+          'status': 'Penuh',
+        },
+        {
+          'time': '13.00',
+          'hour': 13,
+          'minute': 0,
+          'isAvailable': true,
+          'status': 'Tersedia',
+        },
+        {
+          'time': '14.00',
+          'hour': 14,
+          'minute': 0,
+          'isAvailable': true,
+          'status': 'Dipilih',
+        },
+        {
+          'time': '15.00',
+          'hour': 15,
+          'minute': 0,
+          'isAvailable': true,
+          'status': 'Tersedia',
+        },
+        {
+          'time': '16.00',
+          'hour': 16,
+          'minute': 0,
+          'isAvailable': true,
+          'status': 'Tersedia',
+        },
+      ];
+    }
+
+    if (_dateList.isEmpty) return [];
+    final safeIdx = dateIndex.clamp(0, _dateList.length - 1);
+    final dateItem = _dateList[safeIdx];
+    final weekday = (dateItem['weekday'] as int?) ?? 1;
+    final isoDate = (dateItem['isoDate'] as String?) ?? '';
+    final daySched = _scheduleForWeekday(weekday);
+
+    if (!daySched.isOpen || daySched.slots.isEmpty) {
+      return [];
+    }
+
+    final bookedOnDate = _bookedSlotsByDate[isoDate] ?? const <String>[];
+    return daySched.slots.map((slotStr) {
+      final (h, m) = _parseSlotHourMin(slotStr);
+      final isBooked = bookedOnDate.contains(slotStr);
+      return <String, dynamic>{
+        'time': slotStr,
+        'hour': h,
+        'minute': m,
+        'isAvailable': !isBooked,
+        'status': isBooked ? 'Penuh' : 'Tersedia',
+      };
+    }).toList();
   }
 
   bool _isSlotInPastForDate(int dateIndex, int slotHour, [int slotMinute = 0]) {
     if (_isTest) return false;
-    final dateItem = _dateList[dateIndex];
+    if (_dateList.isEmpty) return false;
+    final dateItem = _dateList[dateIndex.clamp(0, _dateList.length - 1)];
     if (dateItem['isToday'] != true) return false;
-    final now = DateTime.now();
-    final slotEndDt = DateTime(now.year, now.month, now.day, slotHour, slotMinute)
-        .add(const Duration(minutes: 30));
-    return now.isAfter(slotEndDt);
+    return _isTimePastNow(DateTime.now(), slotHour, slotMinute);
   }
 
   void _ensureValidSelectedTimeForDate(int dateIndex) {
-    if (_isTest) return;
-    final currentSlot = _timeSlots.firstWhere(
-      (s) => s['time'] == _selectedTime,
-      orElse: () => _timeSlots.first,
-    );
-    final currentHour = (currentSlot['hour'] as int?) ?? 14;
-    final currentMin = (currentSlot['minute'] as int?) ?? 0;
-    final currentAvail = (currentSlot['isAvailable'] as bool?) ?? true;
-    if (!currentAvail || _isSlotInPastForDate(dateIndex, currentHour, currentMin)) {
-      for (final s in _timeSlots) {
-        final h = (s['hour'] as int?) ?? 10;
-        final m = (s['minute'] as int?) ?? 0;
-        final avail = (s['isAvailable'] as bool?) ?? false;
-        if (avail && !_isSlotInPastForDate(dateIndex, h, m)) {
-          _selectedTime = s['time'] as String;
-          break;
-        }
+    if (!_hasDynamicSchedule && _isTest) return;
+    if (_timeSlots.isEmpty) {
+      _selectedTime = '';
+      return;
+    }
+
+    final existingIdx = _timeSlots.indexWhere((s) => s['time'] == _selectedTime);
+    if (existingIdx != -1) {
+      final cur = _timeSlots[existingIdx];
+      final h = (cur['hour'] as int?) ?? 9;
+      final m = (cur['minute'] as int?) ?? 0;
+      final avail = (cur['isAvailable'] as bool?) ?? false;
+      if (avail && !_isSlotInPastForDate(dateIndex, h, m)) {
+        return;
       }
     }
+
+    for (final s in _timeSlots) {
+      final h = (s['hour'] as int?) ?? 9;
+      final m = (s['minute'] as int?) ?? 0;
+      final avail = (s['isAvailable'] as bool?) ?? false;
+      if (avail && !_isSlotInPastForDate(dateIndex, h, m)) {
+        _selectedTime = s['time'] as String;
+        return;
+      }
+    }
+
+    _selectedTime = _timeSlots.first['time'] as String;
   }
 
   String _formatTimeRange(String startTime) {
+    if (startTime.trim().isEmpty) return 'Tidak ada jadwal tersedia';
     return TimeUtils.formatScheduleRange(startTime, durationMinutes: 30);
+  }
+
+  bool get _hasAvailableSelection {
+    if (_dateList.isEmpty || _timeSlots.isEmpty || _selectedTime.isEmpty) {
+      return false;
+    }
+    final dateObj = _dateList[_selectedDateIndex];
+    if (dateObj['isClosed'] == true || dateObj['isFull'] == true) return false;
+    final slotIdx = _timeSlots.indexWhere((s) => s['time'] == _selectedTime);
+    if (slotIdx == -1) return false;
+    final slot = _timeSlots[slotIdx];
+    final h = (slot['hour'] as int?) ?? 9;
+    final m = (slot['minute'] as int?) ?? 0;
+    return (slot['isAvailable'] == true) &&
+        !_isSlotInPastForDate(_selectedDateIndex, h, m);
   }
 
   @override
   Widget build(BuildContext context) {
-    final doc = widget.doctor ?? {};
-    final docName = doc['name'] ?? 'Dr. Anisa Putri';
-    final docSpecialty = doc['specialty'] ?? 'Dokter Umum';
-    final docHospital = doc['hospital'] ?? 'RS Kedung Dowo';
-    final docExp = doc['experience'] ?? '10 thn pengalaman';
+    final doc = _liveDoctor;
+    final docName = (doc['name'] ?? doc['nama'] ?? 'Dr. Anisa Putri').toString();
+    final docSpecialty =
+        (doc['specialty'] ?? doc['spesialisasi'] ?? 'Dokter Umum').toString();
+    final docHospital =
+        (doc['hospital'] ?? doc['institusi'] ?? 'RS Kedung Dowo').toString();
+    final docExp =
+        (doc['experience'] ?? doc['pengalaman'] ?? '10 thn pengalaman')
+            .toString();
     final docRating = doc['rating'] != null ? '${doc['rating']}' : '4.9';
-    final docPrice = doc['price'] ?? 'Rp 150.000';
-    final docAvatar = doc['avatarUrl'] ??
-        'https://images.unsplash.com/photo-1559839734-2b71ea197ec2?auto=format&fit=crop&q=80&w=300';
+    final docPrice = (doc['price'] ?? 'Rp 150.000').toString();
+    final rawAvatar =
+        (doc['avatarUrl'] ?? doc['foto_profile'] ?? doc['foto_profil'] ?? '')
+            .toString();
+    final docAvatar = rawAvatar.isNotEmpty
+        ? rawAvatar
+        : 'https://images.unsplash.com/photo-1559839734-2b71ea197ec2?auto=format&fit=crop&q=80&w=300';
 
     final selectedDateObj = _dateList[_selectedDateIndex];
     final formattedDate = selectedDateObj['fullDate'] as String;
@@ -217,7 +454,10 @@ class _JadwalkanKonsultasiScreenState extends State<JadwalkanKonsultasiScreen> {
                 Expanded(
                   child: SingleChildScrollView(
                     physics: const BouncingScrollPhysics(),
-                    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 20,
+                      vertical: 6,
+                    ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -292,11 +532,17 @@ class _JadwalkanKonsultasiScreenState extends State<JadwalkanKonsultasiScreen> {
               GestureDetector(
                 onTap: () => Navigator.pop(context),
                 child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 7,
+                  ),
                   decoration: BoxDecoration(
                     color: Colors.white,
                     borderRadius: BorderRadius.circular(24),
-                    border: Border.all(color: const Color(0xFF0F172A), width: 1.2),
+                    border: Border.all(
+                      color: const Color(0xFF0F172A),
+                      width: 1.2,
+                    ),
                     boxShadow: [
                       BoxShadow(
                         color: Colors.black.withValues(alpha: 0.04),
@@ -308,7 +554,11 @@ class _JadwalkanKonsultasiScreenState extends State<JadwalkanKonsultasiScreen> {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      const Icon(Icons.arrow_back, size: 16, color: Color(0xFF0F172A)),
+                      const Icon(
+                        Icons.arrow_back,
+                        size: 16,
+                        color: Color(0xFF0F172A),
+                      ),
                       const SizedBox(width: 6),
                       Text(
                         'Kembali',
@@ -389,31 +639,12 @@ class _JadwalkanKonsultasiScreenState extends State<JadwalkanKonsultasiScreen> {
                 children: [
                   ClipRRect(
                     borderRadius: BorderRadius.circular(16),
-                    child: avatarUrl.startsWith('http')
-                        ? Image.network(
-                            avatarUrl,
-                            width: 64,
-                            height: 64,
-                            fit: BoxFit.cover,
-                            errorBuilder: (_, _, _) => Container(
-                              width: 64,
-                              height: 64,
-                              decoration: BoxDecoration(
-                                color: const Color(0xFFDCFCE7),
-                                borderRadius: BorderRadius.circular(16),
-                              ),
-                              child: const Icon(Icons.person_rounded, size: 36, color: _primaryGreen),
-                            ),
-                          )
-                        : Container(
-                            width: 64,
-                            height: 64,
-                            decoration: BoxDecoration(
-                              color: const Color(0xFFDCFCE7),
-                              borderRadius: BorderRadius.circular(16),
-                            ),
-                            child: const Icon(Icons.person_rounded, size: 36, color: _primaryGreen),
-                          ),
+                    child: DokterProfileState.buildAnyDoctorAvatar(
+                      avatarUrl,
+                      width: 64,
+                      height: 64,
+                      iconSize: 36,
+                    ),
                   ),
                   Positioned(
                     bottom: -2,
@@ -589,16 +820,31 @@ class _JadwalkanKonsultasiScreenState extends State<JadwalkanKonsultasiScreen> {
         children: List.generate(_dateList.length, (index) {
           final item = _dateList[index];
           final isSelected = _selectedDateIndex == index;
+          final isClosed = item['isClosed'] == true;
           final isFull = item['isFull'] == true;
+          final isUnavailable = isClosed || isFull;
 
           return Padding(
             padding: const EdgeInsets.only(right: 10),
             child: GestureDetector(
               onTap: () {
+                if (isClosed) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        'Dokter tidak membuka jadwal konsultasi pada hari ${item['day']}.',
+                      ),
+                      duration: const Duration(seconds: 2),
+                    ),
+                  );
+                  return;
+                }
                 if (isFull) {
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(
-                      content: Text('Jadwal konsultasi pada ${item['day']} sudah penuh.'),
+                      content: Text(
+                        'Jadwal konsultasi pada ${item['day']} sudah penuh.',
+                      ),
                       duration: const Duration(seconds: 2),
                     ),
                   );
@@ -606,19 +852,29 @@ class _JadwalkanKonsultasiScreenState extends State<JadwalkanKonsultasiScreen> {
                 }
                 setState(() {
                   _selectedDateIndex = index;
+                  _timeSlots = _buildTimeSlotsForDate(index);
                   _ensureValidSelectedTimeForDate(index);
                 });
               },
               child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 10,
+                ),
                 decoration: BoxDecoration(
-                  color: isSelected ? _darkGreen : const Color(0xFFE8F0FA),
+                  color: isSelected && !isUnavailable
+                      ? _darkGreen
+                      : (isUnavailable
+                          ? const Color(0xFFF1F5F9)
+                          : const Color(0xFFE8F0FA)),
                   borderRadius: BorderRadius.circular(20),
                   border: Border.all(
-                    color: isSelected ? _darkGreen : Colors.transparent,
+                    color: isSelected && !isUnavailable
+                        ? _darkGreen
+                        : Colors.transparent,
                     width: 1,
                   ),
-                  boxShadow: isSelected
+                  boxShadow: isSelected && !isUnavailable
                       ? [
                           BoxShadow(
                             color: _darkGreen.withValues(alpha: 0.2),
@@ -628,7 +884,7 @@ class _JadwalkanKonsultasiScreenState extends State<JadwalkanKonsultasiScreen> {
                         ]
                       : null,
                 ),
-                child: isFull
+                child: isUnavailable
                     ? RichText(
                         text: TextSpan(
                           children: [
@@ -641,11 +897,13 @@ class _JadwalkanKonsultasiScreenState extends State<JadwalkanKonsultasiScreen> {
                               ),
                             ),
                             TextSpan(
-                              text: '(Penuh)',
+                              text: isClosed ? '(Tutup)' : '(Penuh)',
                               style: GoogleFonts.inter(
                                 fontSize: 13,
                                 fontWeight: FontWeight.w700,
-                                color: const Color(0xFFDC2626),
+                                color: isClosed
+                                    ? const Color(0xFF64748B)
+                                    : const Color(0xFFDC2626),
                               ),
                             ),
                           ],
@@ -655,8 +913,11 @@ class _JadwalkanKonsultasiScreenState extends State<JadwalkanKonsultasiScreen> {
                         '${item['day']}, ${item['date']}',
                         style: GoogleFonts.inter(
                           fontSize: 13,
-                          fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
-                          color: isSelected ? Colors.white : const Color(0xFF334155),
+                          fontWeight:
+                              isSelected ? FontWeight.w700 : FontWeight.w600,
+                          color: isSelected
+                              ? Colors.white
+                              : const Color(0xFF334155),
                         ),
                       ),
               ),
@@ -668,6 +929,37 @@ class _JadwalkanKonsultasiScreenState extends State<JadwalkanKonsultasiScreen> {
   }
 
   Widget _buildTimeSlotGrid() {
+    if (_timeSlots.isEmpty) {
+      return Container(
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 22),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: _cardBorderColor),
+        ),
+        child: Column(
+          children: [
+            const Icon(
+              Icons.event_busy_rounded,
+              size: 32,
+              color: Color(0xFF94A3B8),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Dokter tidak membuka sesi konsultasi pada hari ini.',
+              textAlign: TextAlign.center,
+              style: GoogleFonts.inter(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: const Color(0xFF64748B),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
     return LayoutBuilder(
       builder: (context, constraints) {
         final double itemWidth = (constraints.maxWidth - 20) / 3;
@@ -771,7 +1063,8 @@ class _JadwalkanKonsultasiScreenState extends State<JadwalkanKonsultasiScreen> {
                         statusText,
                         style: GoogleFonts.inter(
                           fontSize: 11,
-                          fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
+                          fontWeight:
+                              isSelected ? FontWeight.w700 : FontWeight.w600,
                           color: statusColor,
                         ),
                       ),
@@ -832,7 +1125,7 @@ class _JadwalkanKonsultasiScreenState extends State<JadwalkanKonsultasiScreen> {
               _buildSummaryRow(
                 label: 'Waktu',
                 value: selectedTime,
-                valueColor: _darkGreen,
+                valueColor: _primaryGreen,
                 valueWeight: FontWeight.w700,
               ),
               const SizedBox(height: 12),
@@ -924,6 +1217,8 @@ class _JadwalkanKonsultasiScreenState extends State<JadwalkanKonsultasiScreen> {
     required String selectedTime,
     required String price,
   }) {
+    final canProceed = _hasAvailableSelection;
+
     return Container(
       padding: const EdgeInsets.fromLTRB(20, 10, 20, 14),
       decoration: BoxDecoration(
@@ -942,30 +1237,33 @@ class _JadwalkanKonsultasiScreenState extends State<JadwalkanKonsultasiScreen> {
         child: ElevatedButton(
           style: ElevatedButton.styleFrom(
             backgroundColor: _darkGreen,
+            disabledBackgroundColor: const Color(0xFF94A3B8),
             foregroundColor: Colors.white,
             elevation: 0,
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(14),
             ),
           ),
-          onPressed: () async {
-            final result = await Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (_) => PembayaranKonsultasiScreen(
-                  doctor: doctor,
-                  selectedDate: selectedDate,
-                  selectedTime: selectedTime,
-                  price: price,
-                  userName: widget.userName,
-                ),
-              ),
-            );
+          onPressed: !canProceed
+              ? null
+              : () async {
+                  final result = await Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => PembayaranKonsultasiScreen(
+                        doctor: doctor,
+                        selectedDate: selectedDate,
+                        selectedTime: selectedTime,
+                        price: price,
+                        userName: widget.userName,
+                      ),
+                    ),
+                  );
 
-            if (result == true && context.mounted) {
-              Navigator.pop(context, true);
-            }
-          },
+                  if (result == true && context.mounted) {
+                    Navigator.pop(context, true);
+                  }
+                },
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
@@ -1004,7 +1302,7 @@ class _KonsultasiTopographyPainter extends CustomPainter {
       showGradient: false,
       showLines: true,
     );
-    }
+  }
 
   @override
   bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
