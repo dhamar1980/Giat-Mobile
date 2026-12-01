@@ -220,18 +220,25 @@ class _DokterRoomChatScreenState extends State<DokterRoomChatScreen> {
       try {
         final schedInfo = await SupabaseAdminService.instance.fetchConsultationScheduleInfo(_consultationId);
         if (schedInfo != null && mounted) {
+          final latestId = (schedInfo['id'] ?? schedInfo['id_konsultasi'])?.toString().trim();
           final tgl = schedInfo['tanggal_konsultasi']?.toString();
           final jm = schedInfo['jam_mulai']?.toString();
           final js = schedInfo['jam_selesai']?.toString();
           final st = (schedInfo['status'] ?? schedInfo['status_konsultasi'])?.toString();
           final rawAllIds = (schedInfo['all_consultation_ids'] ?? '').toString();
-          if (tgl != null && tgl.trim().isNotEmpty && (_scheduledDate == null || _scheduledDate!.isEmpty)) {
+          if (latestId != null && latestId.isNotEmpty && latestId != _activeConsultationId) {
+            _activeConsultationId = latestId;
+            if (!_allConsultationIds.contains(latestId)) {
+              _allConsultationIds.add(latestId);
+            }
+          }
+          if (tgl != null && tgl.trim().isNotEmpty) {
             _scheduledDate = tgl;
           }
-          if (jm != null && jm.trim().isNotEmpty && (_scheduledTime == null || _scheduledTime!.isEmpty)) {
+          if (jm != null && jm.trim().isNotEmpty) {
             _scheduledTime = jm;
           }
-          if (js != null && js.trim().isNotEmpty && (_scheduledEndTime == null || _scheduledEndTime!.isEmpty)) {
+          if (js != null && js.trim().isNotEmpty) {
             _scheduledEndTime = js;
           }
           if (st != null && st.trim().isNotEmpty) {
@@ -494,7 +501,9 @@ class _DokterRoomChatScreenState extends State<DokterRoomChatScreen> {
 
       final exists = _messages.any((m) =>
           (m.id != null && msg.id.isNotEmpty && m.id == msg.id) ||
-          m.text == msg.pesan);
+          ((m.id == null || m.id!.isEmpty || m.id!.startsWith('msg_')) &&
+              m.text == msg.pesan &&
+              m.sender == senderKey));
 
       if (!exists) {
         final timeStr = TimeUtils.formatChatTime(msg.createdAt);
@@ -560,7 +569,9 @@ class _DokterRoomChatScreenState extends State<DokterRoomChatScreen> {
           callerRole != 'dokter' &&
           !_isIncomingCallModalShowing &&
           !_isInVideoCall &&
-          (sid.isEmpty || !_handledCallSessionIds.contains(sid))) {
+          (sid.isEmpty ||
+              (!_handledCallSessionIds.contains(sid) &&
+                  !GlobalCallCoordinator.instance.isSessionHandled(sid)))) {
         _showIncomingCallModal(signal);
       } else if (status == 'ended' || status == 'rejected') {
         _ringtonePlayer.stop();
@@ -733,6 +744,7 @@ class _DokterRoomChatScreenState extends State<DokterRoomChatScreen> {
           _isIncomingCallModalShowing = false;
           if (signal.roomId.isNotEmpty) {
             _handledCallSessionIds.add(signal.roomId);
+            GlobalCallCoordinator.instance.markSessionHandled(signal.roomId);
           }
           Navigator.pop(ctx);
           unawaited(_apiService.respondCallSignal(_consultationId, 'reject'));
@@ -754,6 +766,7 @@ class _DokterRoomChatScreenState extends State<DokterRoomChatScreen> {
           _isIncomingCallModalShowing = false;
           if (signal.roomId.isNotEmpty) {
             _handledCallSessionIds.add(signal.roomId);
+            GlobalCallCoordinator.instance.markSessionHandled(signal.roomId);
           }
           Navigator.pop(ctx);
           unawaited(_apiService.respondCallSignal(_consultationId, 'accept'));

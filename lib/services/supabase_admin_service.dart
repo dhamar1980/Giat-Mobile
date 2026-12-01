@@ -4001,7 +4001,17 @@ class SupabaseAdminService {
           OR LOWER(TRIM(COALESCE(kp.status_bayar, 'lunas'))) IN ('lunas', 'settlement', 'capture', 'paid', 'success')
         )
       ORDER BY
-        CASE WHEN TRIM(k.id) = @consId THEN 0 ELSE 1 END,
+        CASE
+          WHEN LOWER(TRIM(COALESCE(k.status, ''))) IN ('berlangsung', 'aktif')
+               AND (k.tanggal_konsultasi IS NULL OR k.tanggal_konsultasi = CURRENT_DATE)
+               AND (k.jam_selesai IS NULL OR k.jam_selesai >= (CURRENT_TIME AT TIME ZONE 'Asia/Jakarta')::time)
+            THEN 0
+          WHEN LOWER(TRIM(COALESCE(k.status, ''))) = 'terjadwal'
+               AND (k.tanggal_konsultasi IS NULL OR k.tanggal_konsultasi >= CURRENT_DATE)
+            THEN 1
+          WHEN TRIM(k.id) = @consId THEN 2
+          ELSE 3
+        END,
         COALESCE(k.updated_at, k.created_at) DESC
       LIMIT 1
       ''',

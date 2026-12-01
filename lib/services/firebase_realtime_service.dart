@@ -6,6 +6,7 @@ import 'package:firebase_database/firebase_database.dart';
 import 'package:flutter/foundation.dart';
 import '../models/chat_message_model.dart';
 import '../models/call_signal_model.dart';
+import 'supabase_admin_service.dart';
 import 'supabase_signaling_service.dart';
 
 /// Layanan Firebase Realtime Database untuk Sinkronisasi Chat & Video Call Signaling (<100ms)
@@ -130,7 +131,7 @@ class FirebaseRealtimeService {
   // 2. REALTIME LISTENERS (Native WebSocket + REST Polling Fallback)
   // =========================================================================
 
-  /// 1. Mendengarkan pesan baru secara realtime (< 100ms)
+  /// 1. Mendengarkan pesan baru secara realtime (Supabase PG Realtime Sync + Firebase RTDB)
   Stream<ChatMessage> listenMessages(dynamic consultationId) {
     final cId = consultationId.toString();
     final controller = StreamController<ChatMessage>.broadcast();
@@ -139,7 +140,17 @@ class FirebaseRealtimeService {
     StreamSubscription? nativeSub;
     Timer? pollTimer;
 
-    // A. Native onChildAdded listener
+    void emitMap(Map<dynamic, dynamic> raw, {String? fallbackId}) {
+      final map = Map<dynamic, dynamic>.from(raw);
+      final id = (map['id'] ?? fallbackId ?? '').toString().trim();
+      map['id'] = id;
+      if (id.isNotEmpty && !emittedIds.contains(id)) {
+        emittedIds.add(id);
+        controller.add(ChatMessage.fromMap(map));
+      }
+    }
+
+    // A. Native Firebase onChildAdded listener (jika terautentikasi Firebase)
     final db = _db;
     if (db != null) {
       try {
@@ -147,43 +158,48 @@ class FirebaseRealtimeService {
         nativeSub = ref.onChildAdded.listen((event) {
           final raw = event.snapshot.value;
           if (raw is Map) {
-            final map = Map<dynamic, dynamic>.from(raw);
-            final id = (map['id'] ?? event.snapshot.key ?? '').toString();
-            map['id'] = id;
-            if (id.isNotEmpty && !emittedIds.contains(id)) {
-              emittedIds.add(id);
-              controller.add(ChatMessage.fromMap(map));
-            }
+            emitMap(raw, fallbackId: event.snapshot.key);
           }
         }, onError: (err) {
-          debugPrint('⚠️ Native onChildAdded error: $err');
+          debugPrint('⚠️ Native onChildAdded notice: $err');
         });
       } catch (e) {
-        debugPrint('⚠️ Setup native listenMessages error: $e');
+        debugPrint('⚠️ Setup native listenMessages notice: $e');
       }
     }
 
-    // B. REST sync interval (setiap 2 detik agar liveness terjamin di seluruh platform)
+    // B. Supabase PostgreSQL + Firebase REST sync interval (setiap 1.2 detik)
     if (!_isTestEnv) {
-      pollTimer = Timer.periodic(const Duration(seconds: 2), (_) async {
+      Future<void> pollMessagesOnce() async {
         if (controller.isClosed) return;
         try {
+          if (!kIsWeb && cId.isNotEmpty) {
+            final pgMsgs = await SupabaseAdminService.instance
+                .fetchConsultationMessages(cId);
+            for (final m in pgMsgs) {
+              if (controller.isClosed) break;
+              emitMap(m);
+            }
+          }
+        } catch (_) {}
+
+        try {
           final data = await getRest('konsultasi/$cId/messages');
-          if (data is Map) {
+          if (data is Map && !controller.isClosed) {
             data.forEach((key, val) {
               if (val is Map) {
-                final map = Map<String, dynamic>.from(val);
-                final id = (map['id'] ?? key ?? '').toString();
-                map['id'] = id;
-                if (id.isNotEmpty && !emittedIds.contains(id)) {
-                  emittedIds.add(id);
-                  controller.add(ChatMessage.fromMap(map));
-                }
+                emitMap(val, fallbackId: key?.toString());
               }
             });
           }
         } catch (_) {}
-      });
+      }
+
+      Future.microtask(pollMessagesOnce);
+      pollTimer = Timer.periodic(
+        const Duration(milliseconds: 1200),
+        (_) => pollMessagesOnce(),
+      );
     }
 
     controller.onCancel = () {
@@ -194,7 +210,7 @@ class FirebaseRealtimeService {
     return controller.stream;
   }
 
-  /// 2. Mendengarkan status lawan bicara sedang mengetik
+  /// 2. Mendengarkan status lawan bicara sedang mengetik (Supabase PG + Firebase RTDB)
   Stream<bool> listenTyping(dynamic consultationId, String partnerRole) {
     final cId = consultationId.toString();
     final role = partnerRole.toLowerCase();
@@ -203,6 +219,13 @@ class FirebaseRealtimeService {
 
     StreamSubscription? nativeSub;
     Timer? pollTimer;
+
+    void emitTyping(bool current) {
+      if (current != lastVal && !controller.isClosed) {
+        lastVal = current;
+        controller.add(current);
+      }
+    }
 
     final db = _db;
     if (db != null) {
@@ -214,26 +237,42 @@ class FirebaseRealtimeService {
           if (val is bool) current = val;
           if (val is num) current = val == 1;
           if (val is String) current = val.toLowerCase() == 'true';
-          if (current != lastVal) {
-            lastVal = current;
-            controller.add(current);
-          }
+          emitTyping(current);
         }, onError: (_) {});
       } catch (_) {}
     }
 
     if (!_isTestEnv) {
-      pollTimer = Timer.periodic(const Duration(seconds: 2), (_) async {
+      SignalingChannelInfo? resolvedChannel;
+      pollTimer = Timer.periodic(const Duration(milliseconds: 1200), (_) async {
         if (controller.isClosed) return;
         try {
+          resolvedChannel ??= await resolveSignalingChannel(
+            cId,
+            myRole: role == 'dokter' ? 'pasien' : 'dokter',
+          );
+          final pgRow = await _pgSignaling.fetchLatestSignal(
+            channelKey: resolvedChannel!.channelKey,
+            signalType: 'typing',
+            senderRole: role,
+            maxAgeSeconds: 6,
+          );
+          if (pgRow != null && pgRow['payload'] is Map) {
+            final isTyping = (pgRow['payload'] as Map)['is_typing'] == true;
+            emitTyping(isTyping);
+            return;
+          }
+          if (lastVal) {
+            emitTyping(false);
+          }
+
           final val = await getRest('konsultasi/$cId/typing/$role');
-          bool current = false;
-          if (val is bool) current = val;
-          if (val is num) current = val == 1;
-          if (val is String) current = val.toLowerCase() == 'true';
-          if (current != lastVal) {
-            lastVal = current;
-            controller.add(current);
+          if (val != null) {
+            bool current = false;
+            if (val is bool) current = val;
+            if (val is num) current = val == 1;
+            if (val is String) current = val.toLowerCase() == 'true';
+            emitTyping(current);
           }
         } catch (_) {}
       });
@@ -841,19 +880,36 @@ class FirebaseRealtimeService {
   // 3. MUTATION METHODS (Dual Push: Supabase PG Primary + Firebase RTDB Mirror)
   // =========================================================================
 
-  /// Update status mengetik langsung ke Firebase RTDB
+  /// Update status mengetik (Supabase PG + Firebase RTDB)
   Future<void> updateTypingStatus(dynamic consultationId, String myRole, bool isTyping) async {
     final cId = consultationId.toString();
     final role = myRole.toLowerCase();
-    await writeRest('konsultasi/$cId/typing/$role', isTyping, method: 'PUT');
+
+    if (!_isTestEnv) {
+      try {
+        final channel = await resolveSignalingChannel(cId, myRole: role);
+        unawaited(
+          _pgSignaling.upsertSignal(
+            channel: channel,
+            signalType: 'typing',
+            senderRole: role,
+            payload: {
+              'is_typing': isTyping,
+              'timestamp': DateTime.now().millisecondsSinceEpoch,
+            },
+            replacePerRole: true,
+          ),
+        );
+      } catch (_) {}
+    }
+
+    unawaited(writeRest('konsultasi/$cId/typing/$role', isTyping, method: 'PUT'));
     try {
       final db = _db;
       if (db != null) {
-        await db.ref('konsultasi/$cId/typing/$role').set(isTyping);
+        unawaited(db.ref('konsultasi/$cId/typing/$role').set(isTyping).catchError((_) {}));
       }
-    } catch (e) {
-      debugPrint('⚠️ updateTypingStatus native notice: $e');
-    }
+    } catch (_) {}
   }
 
   /// Update sinyal panggilan video (Primary: Supabase PG Canonical Channel + Secondary: Firebase RTDB)

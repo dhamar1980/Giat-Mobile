@@ -39,6 +39,17 @@ class GlobalCallCoordinator {
     _isInVideoCall = value;
   }
 
+  void markSessionHandled(String? sessionId) {
+    if (sessionId != null && sessionId.trim().isNotEmpty) {
+      _handledSessionIds.add(sessionId.trim());
+    }
+  }
+
+  bool isSessionHandled(String? sessionId) {
+    if (sessionId == null || sessionId.trim().isEmpty) return false;
+    return _handledSessionIds.contains(sessionId.trim());
+  }
+
   void registerActiveChatChannel(String? channelKey) {
     _activeChatChannelKey = channelKey;
   }
@@ -137,7 +148,8 @@ class GlobalCallCoordinator {
       return;
     }
 
-    final ctx = NavigationService.currentContext;
+    final navState = NavigationService.navigatorKey.currentState;
+    final ctx = navState?.overlay?.context ?? NavigationService.currentContext;
     if (ctx == null || !ctx.mounted) return;
 
     _showGlobalIncomingDialog(
