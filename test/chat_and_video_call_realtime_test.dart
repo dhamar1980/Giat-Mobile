@@ -41,8 +41,8 @@ void main() {
         'caller_id': 'doc_007',
         'caller_name': 'Dr. Siti Rahma',
         'caller_role': 'dokter',
-        'room_id': 'giat-room-101',
-        'video_call_url': 'https://meet.jit.si/giat-room-101',
+        'room_id': 'giat-webrtc-101',
+        'video_call_url': 'webrtc://giat-webrtc-101',
         'timestamp': 1761000000000,
       };
 
@@ -51,13 +51,13 @@ void main() {
       expect(signal.callerId, 'doc_007');
       expect(signal.callerName, 'Dr. Siti Rahma');
       expect(signal.callerRole, 'dokter');
-      expect(signal.roomId, 'giat-room-101');
-      expect(signal.videoCallUrl, 'https://meet.jit.si/giat-room-101');
+      expect(signal.roomId, 'giat-webrtc-101');
+      expect(signal.videoCallUrl, 'webrtc://giat-webrtc-101');
       expect(signal.timestamp, 1761000000000);
 
       final toMap = signal.toMap();
       expect(toMap['status'], 'ringing');
-      expect(toMap['room_id'], 'giat-room-101');
+      expect(toMap['room_id'], 'giat-webrtc-101');
       expect(toMap['caller_name'], 'Dr. Siti Rahma');
     });
   });

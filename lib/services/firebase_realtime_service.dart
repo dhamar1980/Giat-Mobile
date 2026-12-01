@@ -250,10 +250,19 @@ class FirebaseRealtimeService {
   Stream<CallSignalModel?> listenCallSignaling(dynamic consultationId) {
     final cId = consultationId.toString();
     final controller = StreamController<CallSignalModel?>.broadcast();
-    String lastStatus = '';
+    String lastSignalKey = '';
 
     StreamSubscription? nativeSub;
     Timer? pollTimer;
+
+    void emitIfChanged(Map<dynamic, dynamic> rawMap) {
+      final model = CallSignalModel.fromMap(rawMap);
+      final sigKey = '${model.status}|${model.roomId}|${model.callerRole}';
+      if (model.status.isNotEmpty && sigKey != lastSignalKey) {
+        lastSignalKey = sigKey;
+        controller.add(model);
+      }
+    }
 
     final db = _db;
     if (db != null) {
@@ -262,27 +271,325 @@ class FirebaseRealtimeService {
         nativeSub = ref.onValue.listen((event) {
           final val = event.snapshot.value;
           if (val is Map) {
-            final model = CallSignalModel.fromMap(Map<dynamic, dynamic>.from(val));
-            if (model.status != lastStatus) {
-              lastStatus = model.status;
-              controller.add(model);
-            }
+            emitIfChanged(Map<dynamic, dynamic>.from(val));
           }
         }, onError: (_) {});
       } catch (_) {}
     }
 
     if (!_isTestEnv) {
-      pollTimer = Timer.periodic(const Duration(seconds: 2), (_) async {
+      pollTimer = Timer.periodic(const Duration(milliseconds: 1200), (_) async {
         if (controller.isClosed) return;
         try {
           final val = await getRest('konsultasi/$cId/call_signaling');
           if (val is Map) {
-            final model = CallSignalModel.fromMap(Map<dynamic, dynamic>.from(val));
-            if (model.status != lastStatus) {
-              lastStatus = model.status;
-              controller.add(model);
-            }
+            emitIfChanged(Map<dynamic, dynamic>.from(val));
+          }
+        } catch (_) {}
+      });
+    }
+
+    controller.onCancel = () {
+      nativeSub?.cancel();
+      pollTimer?.cancel();
+    };
+
+    return controller.stream;
+  }
+
+  // =========================================================================
+  // 2B. WEBRTC P2P SIGNALING (SDP Offer/Answer, ICE Candidates & Media State)
+  // =========================================================================
+
+  int _candidateSeq = 0;
+
+  /// Bersihkan room signaling WebRTC sebelum memulai sesi baru atau setelah selesai
+  Future<void> clearWebRtcRoom(dynamic consultationId) async {
+    final cId = consultationId.toString();
+    if (cId.isEmpty) return;
+    await writeRest('konsultasi/$cId/webrtc', null, method: 'DELETE');
+    try {
+      final db = _db;
+      if (db != null) {
+        await db.ref('konsultasi/$cId/webrtc').remove();
+      }
+    } catch (e) {
+      debugPrint('⚠️ clearWebRtcRoom native notice: $e');
+    }
+  }
+
+  /// Publikasikan SDP Offer dari pemanggil (Caller)
+  Future<void> publishWebRtcOffer(
+    dynamic consultationId,
+    Map<String, dynamic> offerPayload,
+  ) async {
+    final cId = consultationId.toString();
+    await writeRest('konsultasi/$cId/webrtc/offer', offerPayload, method: 'PUT');
+    try {
+      final db = _db;
+      if (db != null) {
+        await db.ref('konsultasi/$cId/webrtc/offer').set(offerPayload);
+      }
+    } catch (e) {
+      debugPrint('⚠️ publishWebRtcOffer native notice: $e');
+    }
+  }
+
+  /// Publikasikan SDP Answer dari penerima (Callee)
+  Future<void> publishWebRtcAnswer(
+    dynamic consultationId,
+    Map<String, dynamic> answerPayload,
+  ) async {
+    final cId = consultationId.toString();
+    await writeRest('konsultasi/$cId/webrtc/answer', answerPayload, method: 'PUT');
+    try {
+      final db = _db;
+      if (db != null) {
+        await db.ref('konsultasi/$cId/webrtc/answer').set(answerPayload);
+      }
+    } catch (e) {
+      debugPrint('⚠️ publishWebRtcAnswer native notice: $e');
+    }
+  }
+
+  /// Mendengarkan SDP Offer secara realtime (Native + Fast REST Sync)
+  Stream<Map<String, dynamic>> listenWebRtcOffer(dynamic consultationId) {
+    return _listenWebRtcSdpNode(consultationId, 'offer');
+  }
+
+  /// Mendengarkan SDP Answer secara realtime (Native + Fast REST Sync)
+  Stream<Map<String, dynamic>> listenWebRtcAnswer(dynamic consultationId) {
+    return _listenWebRtcSdpNode(consultationId, 'answer');
+  }
+
+  Stream<Map<String, dynamic>> _listenWebRtcSdpNode(
+    dynamic consultationId,
+    String nodeName,
+  ) {
+    final cId = consultationId.toString();
+    final controller = StreamController<Map<String, dynamic>>.broadcast();
+    String lastKey = '';
+
+    StreamSubscription? nativeSub;
+    Timer? pollTimer;
+
+    void emitSdp(Map<dynamic, dynamic> raw) {
+      final map = Map<String, dynamic>.from(raw);
+      final sdp = (map['sdp'] ?? '').toString();
+      final sessionId = (map['session_id'] ?? '').toString();
+      if (sdp.isEmpty) return;
+      final dedupKey = '$sessionId|${sdp.hashCode}';
+      if (dedupKey != lastKey) {
+        lastKey = dedupKey;
+        controller.add(map);
+      }
+    }
+
+    final db = _db;
+    if (db != null) {
+      try {
+        final ref = db.ref('konsultasi/$cId/webrtc/$nodeName');
+        nativeSub = ref.onValue.listen((event) {
+          final val = event.snapshot.value;
+          if (val is Map) {
+            emitSdp(Map<dynamic, dynamic>.from(val));
+          }
+        }, onError: (_) {});
+      } catch (_) {}
+    }
+
+    if (!_isTestEnv) {
+      // Initial immediate fetch + fast polling fallback
+      Future.microtask(() async {
+        if (controller.isClosed) return;
+        final val = await getRest('konsultasi/$cId/webrtc/$nodeName');
+        if (val is Map && !controller.isClosed) {
+          emitSdp(Map<dynamic, dynamic>.from(val));
+        }
+      });
+
+      pollTimer = Timer.periodic(const Duration(milliseconds: 900), (_) async {
+        if (controller.isClosed) return;
+        try {
+          final val = await getRest('konsultasi/$cId/webrtc/$nodeName');
+          if (val is Map && !controller.isClosed) {
+            emitSdp(Map<dynamic, dynamic>.from(val));
+          }
+        } catch (_) {}
+      });
+    }
+
+    controller.onCancel = () {
+      nativeSub?.cancel();
+      pollTimer?.cancel();
+    };
+
+    return controller.stream;
+  }
+
+  /// Kirim ICE Candidate lokal ke Firebase RTDB
+  Future<void> addWebRtcCandidate(
+    dynamic consultationId, {
+    required bool isCaller,
+    required Map<String, dynamic> candidateData,
+  }) async {
+    final cId = consultationId.toString();
+    final bucket = isCaller ? 'caller_candidates' : 'callee_candidates';
+    _candidateSeq++;
+    final candId = 'cand_${DateTime.now().microsecondsSinceEpoch}_$_candidateSeq';
+
+    await writeRest(
+      'konsultasi/$cId/webrtc/$bucket/$candId',
+      candidateData,
+      method: 'PUT',
+    );
+    try {
+      final db = _db;
+      if (db != null) {
+        await db.ref('konsultasi/$cId/webrtc/$bucket/$candId').set(candidateData);
+      }
+    } catch (e) {
+      debugPrint('⚠️ addWebRtcCandidate native notice: $e');
+    }
+  }
+
+  /// Mendengarkan ICE Candidates dari lawan bicara secara realtime
+  Stream<Map<String, dynamic>> listenWebRtcCandidates(
+    dynamic consultationId, {
+    required bool listenCallerCandidates,
+  }) {
+    final cId = consultationId.toString();
+    final bucket = listenCallerCandidates ? 'caller_candidates' : 'callee_candidates';
+    final controller = StreamController<Map<String, dynamic>>.broadcast();
+    final Set<String> emittedCandidates = {};
+
+    StreamSubscription? nativeSub;
+    Timer? pollTimer;
+
+    void emitCandidate(Map<dynamic, dynamic> raw) {
+      final map = Map<String, dynamic>.from(raw);
+      final candStr = (map['candidate'] ?? '').toString();
+      if (candStr.isEmpty) return;
+      final mid = (map['sdpMid'] ?? '').toString();
+      final lineIdx = (map['sdpMLineIndex'] ?? '').toString();
+      final sessionId = (map['session_id'] ?? '').toString();
+      final sig = '$sessionId|$mid|$lineIdx|$candStr';
+      if (!emittedCandidates.contains(sig)) {
+        emittedCandidates.add(sig);
+        controller.add(map);
+      }
+    }
+
+    final db = _db;
+    if (db != null) {
+      try {
+        final ref = db.ref('konsultasi/$cId/webrtc/$bucket');
+        nativeSub = ref.onChildAdded.listen((event) {
+          final val = event.snapshot.value;
+          if (val is Map) {
+            emitCandidate(Map<dynamic, dynamic>.from(val));
+          }
+        }, onError: (_) {});
+      } catch (_) {}
+    }
+
+    if (!_isTestEnv) {
+      Future.microtask(() async {
+        if (controller.isClosed) return;
+        final val = await getRest('konsultasi/$cId/webrtc/$bucket');
+        if (val is Map && !controller.isClosed) {
+          val.forEach((_, item) {
+            if (item is Map) emitCandidate(Map<dynamic, dynamic>.from(item));
+          });
+        }
+      });
+
+      pollTimer = Timer.periodic(const Duration(milliseconds: 1000), (_) async {
+        if (controller.isClosed) return;
+        try {
+          final val = await getRest('konsultasi/$cId/webrtc/$bucket');
+          if (val is Map && !controller.isClosed) {
+            val.forEach((_, item) {
+              if (item is Map) emitCandidate(Map<dynamic, dynamic>.from(item));
+            });
+          }
+        } catch (_) {}
+      });
+    }
+
+    controller.onCancel = () {
+      nativeSub?.cancel();
+      pollTimer?.cancel();
+    };
+
+    return controller.stream;
+  }
+
+  /// Sinkronisasi status kamera & mikrofon ke lawan bicara
+  Future<void> updatePeerMediaState(
+    dynamic consultationId, {
+    required String role,
+    required bool audioEnabled,
+    required bool videoEnabled,
+  }) async {
+    final cId = consultationId.toString();
+    final roleKey = role.toLowerCase();
+    final payload = {
+      'audio_enabled': audioEnabled,
+      'video_enabled': videoEnabled,
+      'updated_at': DateTime.now().millisecondsSinceEpoch,
+    };
+    await writeRest('konsultasi/$cId/webrtc/media_state/$roleKey', payload, method: 'PUT');
+    try {
+      final db = _db;
+      if (db != null) {
+        await db.ref('konsultasi/$cId/webrtc/media_state/$roleKey').set(payload);
+      }
+    } catch (_) {}
+  }
+
+  /// Mendengarkan status kamera & mikrofon lawan bicara
+  Stream<Map<String, dynamic>> listenPeerMediaState(
+    dynamic consultationId, {
+    required String partnerRole,
+  }) {
+    final cId = consultationId.toString();
+    final roleKey = partnerRole.toLowerCase();
+    final controller = StreamController<Map<String, dynamic>>.broadcast();
+    String lastSig = '';
+
+    StreamSubscription? nativeSub;
+    Timer? pollTimer;
+
+    void emitMedia(Map<dynamic, dynamic> raw) {
+      final map = Map<String, dynamic>.from(raw);
+      final sig = '${map['audio_enabled']}|${map['video_enabled']}';
+      if (sig != lastSig) {
+        lastSig = sig;
+        controller.add(map);
+      }
+    }
+
+    final db = _db;
+    if (db != null) {
+      try {
+        final ref = db.ref('konsultasi/$cId/webrtc/media_state/$roleKey');
+        nativeSub = ref.onValue.listen((event) {
+          final val = event.snapshot.value;
+          if (val is Map) {
+            emitMedia(Map<dynamic, dynamic>.from(val));
+          }
+        }, onError: (_) {});
+      } catch (_) {}
+    }
+
+    if (!_isTestEnv) {
+      pollTimer = Timer.periodic(const Duration(milliseconds: 1200), (_) async {
+        if (controller.isClosed) return;
+        try {
+          final val = await getRest('konsultasi/$cId/webrtc/media_state/$roleKey');
+          if (val is Map && !controller.isClosed) {
+            emitMedia(Map<dynamic, dynamic>.from(val));
           }
         } catch (_) {}
       });

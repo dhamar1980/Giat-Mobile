@@ -44,12 +44,12 @@ dependencies:
   firebase_database: ^12.6.0
   audioplayers: ^6.8.1
   permission_handler: 11.3.1
-  jitsi_meet_flutter_sdk: ^13.2.0
   intl: ^0.20.3
   postgres: ^3.5.20
   image_picker: ^1.2.4
   webview_flutter: ^4.14.1
   geolocator: ^14.1.2
+  flutter_webrtc: ^1.7.0
 
 dev_dependencies:
   flutter_test:

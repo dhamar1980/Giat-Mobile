@@ -10,7 +10,6 @@ import '../../../models/chat_message_model.dart';
 import '../../../models/call_signal_model.dart';
 import '../../../services/konsultasi_api_service.dart';
 import '../../../services/firebase_realtime_service.dart';
-import '../../../services/jitsi_video_service.dart';
 import '../../../services/ringtone_player.dart';
 import '../../../services/storage_service.dart';
 import '../../../widgets/incoming_call_dialog.dart';
@@ -71,7 +70,6 @@ class _DokterRoomChatScreenState extends State<DokterRoomChatScreen> {
 
   final KonsultasiApiService _apiService = KonsultasiApiService();
   final FirebaseRealtimeService _firebaseService = FirebaseRealtimeService();
-  final JitsiVideoService _jitsiService = JitsiVideoService();
   final RingtonePlayer _ringtonePlayer = RingtonePlayer();
 
   UserModel? _currentUser;
@@ -83,7 +81,7 @@ class _DokterRoomChatScreenState extends State<DokterRoomChatScreen> {
 
   bool _isPatientTyping = false;
   bool _isIncomingCallModalShowing = false;
-  DateTime? _callStartTime;
+  bool _isInVideoCall = false;
 
   late String _activeConsultationId;
   String get _consultationId => _activeConsultationId;
@@ -516,6 +514,7 @@ class _DokterRoomChatScreenState extends State<DokterRoomChatScreen> {
     });
 
     // 2. Mendengarkan status pasien sedang mengetik
+    _typingSub?.cancel();
     _typingSub = _firebaseService.listenTyping(_consultationId, 'pasien').listen((isTyping) {
       if (!mounted) return;
       setState(() {
@@ -524,13 +523,17 @@ class _DokterRoomChatScreenState extends State<DokterRoomChatScreen> {
     });
 
     // 3. Mendengarkan Call Signaling dari Firebase RTDB
+    _callSub?.cancel();
     _callSub = _firebaseService.listenCallSignaling(_consultationId).listen((signal) {
       if (!mounted || signal == null) return;
 
       final status = signal.status.toLowerCase();
       final callerRole = signal.callerRole.toLowerCase();
 
-      if (status == 'ringing' && callerRole != 'dokter' && !_isIncomingCallModalShowing) {
+      if (status == 'ringing' &&
+          callerRole != 'dokter' &&
+          !_isIncomingCallModalShowing &&
+          !_isInVideoCall) {
         _showIncomingCallModal(signal);
       } else if (status == 'ended' || status == 'rejected') {
         _ringtonePlayer.stop();
@@ -640,21 +643,12 @@ class _DokterRoomChatScreenState extends State<DokterRoomChatScreen> {
       );
       return;
     }
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('Menghubungi ${widget.patient.name} untuk video call...'),
-        duration: const Duration(seconds: 2),
-      ),
-    );
+    if (_isInVideoCall) return;
 
-    String roomId = 'giat-consult-$_consultationId';
-    try {
-      final res = await _apiService.startVideoCall(_consultationId);
-      if (res.data != null && res.data!['room_id'] != null) {
-        roomId = res.data!['room_id'].toString();
-      }
-    } catch (_) {}
+    final roomId = 'giat-webrtc-$_consultationId-${DateTime.now().millisecondsSinceEpoch}';
+    unawaited(_apiService.startVideoCall(_consultationId));
 
+    await _firebaseService.clearWebRtcRoom(_consultationId);
     await _firebaseService.updateCallSignal(
       _consultationId,
       CallSignalModel(
@@ -666,29 +660,22 @@ class _DokterRoomChatScreenState extends State<DokterRoomChatScreen> {
       ),
     );
 
-    _callStartTime = DateTime.now();
-    try {
-      await _jitsiService.joinRoom(
-        roomId: roomId,
-        userName: _currentUser?.nama ?? 'Dokter GIAT',
-        userEmail: _currentUser?.email ?? 'dokter@giat.id',
-        onTerminated: _handleCallEnded,
-      );
-    } catch (e) {
-      debugPrint('⚠️ Jitsi error, launching fallback video screen: $e');
-      if (mounted) {
-        Navigator.push(
-          context,
-          MaterialPageRoute(
-            builder: (_) => DokterVideoCallScreen(
-              patientName: widget.patient.name,
-              specialty: DokterProfileState.instance.specialty,
-              patientAvatarUrl: widget.patient.avatarUrl ?? '',
-            ),
-          ),
-        );
-      }
-    }
+    if (!mounted) return;
+    _isInVideoCall = true;
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => DokterVideoCallScreen(
+          patientName: widget.patient.name,
+          specialty: DokterProfileState.instance.specialty,
+          patientAvatarUrl: ApiConfig.resolveImageUrl(widget.patient.avatarUrl ?? ''),
+          consultationId: _consultationId,
+          isCaller: true,
+          roomId: roomId,
+        ),
+      ),
+    );
+    _isInVideoCall = false;
   }
 
   void _showIncomingCallModal(CallSignalModel signal) {
@@ -701,11 +688,12 @@ class _DokterRoomChatScreenState extends State<DokterRoomChatScreen> {
       builder: (ctx) => IncomingCallDialog(
         callerName: signal.callerName.isNotEmpty ? signal.callerName : widget.patient.name,
         callerRole: 'Pasien GIAT',
+        callerAvatar: ApiConfig.resolveImageUrl(widget.patient.avatarUrl ?? ''),
         onReject: () async {
           _ringtonePlayer.stop();
           _isIncomingCallModalShowing = false;
           Navigator.pop(ctx);
-          await _apiService.respondCallSignal(_consultationId, 'reject');
+          unawaited(_apiService.respondCallSignal(_consultationId, 'reject'));
           await _firebaseService.updateCallSignal(
             _consultationId,
             CallSignalModel(
@@ -721,44 +709,41 @@ class _DokterRoomChatScreenState extends State<DokterRoomChatScreen> {
           _ringtonePlayer.stop();
           _isIncomingCallModalShowing = false;
           Navigator.pop(ctx);
-          await _apiService.respondCallSignal(_consultationId, 'accept');
+          unawaited(_apiService.respondCallSignal(_consultationId, 'accept'));
 
-          _callStartTime = DateTime.now();
-          try {
-            await _jitsiService.joinRoom(
-              roomId: signal.roomId.isNotEmpty ? signal.roomId : 'giat-consult-$_consultationId',
-              userName: _currentUser?.nama ?? 'Dokter GIAT',
-              userEmail: _currentUser?.email ?? 'dokter@giat.id',
-              onTerminated: _handleCallEnded,
-            );
-          } catch (e) {
-            debugPrint('⚠️ Fallback to doctor call screen: $e');
-            if (mounted) {
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => DokterVideoCallScreen(
-                    patientName: widget.patient.name,
-                    specialty: DokterProfileState.instance.specialty,
-                    patientAvatarUrl: widget.patient.avatarUrl ?? '',
-                  ),
-                ),
-              );
-            }
-          }
+          final roomId = signal.roomId.isNotEmpty
+              ? signal.roomId
+              : 'giat-webrtc-$_consultationId';
+          await _firebaseService.updateCallSignal(
+            _consultationId,
+            CallSignalModel(
+              status: 'accepted',
+              callerId: _currentUser?.id?.toString() ?? '',
+              callerName: _currentUser?.nama ?? 'Dokter GIAT',
+              callerRole: 'dokter',
+              roomId: roomId,
+            ),
+          );
+
+          if (!mounted) return;
+          _isInVideoCall = true;
+          await Navigator.push(
+            context,
+            MaterialPageRoute(
+              builder: (_) => DokterVideoCallScreen(
+                patientName: widget.patient.name,
+                specialty: DokterProfileState.instance.specialty,
+                patientAvatarUrl: ApiConfig.resolveImageUrl(widget.patient.avatarUrl ?? ''),
+                consultationId: _consultationId,
+                isCaller: false,
+                roomId: roomId,
+              ),
+            ),
+          );
+          _isInVideoCall = false;
         },
       ),
     );
-  }
-
-  void _handleCallEnded() {
-    int durationMinutes = 1;
-    if (_callStartTime != null) {
-      durationMinutes = DateTime.now().difference(_callStartTime!).inMinutes;
-      if (durationMinutes < 1) durationMinutes = 1;
-    }
-    _apiService.endVideoCall(_consultationId, durasiMenit: durationMinutes);
-    _firebaseService.clearCallSignal(_consultationId);
   }
 
   void _scrollToBottom() {

@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:giat/screens/pasien/konsultasi/konsultasi_video_call_screen.dart';
 import 'package:giat/screens/dokter/konsultasi/dokter_video_call_screen.dart';
+import 'package:giat/services/webrtc_video_service.dart';
+import 'package:giat/services/firebase_realtime_service.dart';
 
 void main() {
   testWidgets('KonsultasiVideoCallScreen (Pasien) renders full video call controls, PiP, and status', (tester) async {
@@ -95,5 +97,34 @@ void main() {
 
     await tester.pumpWidget(const SizedBox());
     await tester.pump();
+  });
+
+  test('WebRtcVideoService & FirebaseRealtimeService expose in-app WebRTC controls and signaling', () async {
+    final webrtc = WebRtcVideoService();
+    final firebase = FirebaseRealtimeService();
+
+    expect(webrtc.phase, WebRtcConnectionPhase.idle);
+    expect(webrtc.isMuted, isFalse);
+    expect(webrtc.isVideoOff, isFalse);
+    expect(webrtc.isFrontCamera, isTrue);
+
+    await webrtc.setMicrophoneMuted(true);
+    expect(webrtc.isMuted, isTrue);
+
+    await webrtc.setVideoEnabled(false);
+    expect(webrtc.isVideoOff, isTrue);
+
+    final nextFront = await webrtc.switchCamera();
+    expect(nextFront, isFalse);
+
+    expect(firebase.clearWebRtcRoom, isNotNull);
+    expect(firebase.publishWebRtcOffer, isNotNull);
+    expect(firebase.publishWebRtcAnswer, isNotNull);
+    expect(firebase.listenWebRtcOffer, isNotNull);
+    expect(firebase.listenWebRtcAnswer, isNotNull);
+    expect(firebase.addWebRtcCandidate, isNotNull);
+    expect(firebase.listenWebRtcCandidates, isNotNull);
+
+    await webrtc.dispose();
   });
 }
