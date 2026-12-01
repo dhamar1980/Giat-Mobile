@@ -145,17 +145,9 @@ class _JadwalkanKonsultasiScreenState extends State<JadwalkanKonsultasiScreen> {
               'avatarUrl': fresh['foto_profile'],
           };
           if (fresh['tarif_konsultasi'] != null) {
-            final val = int.tryParse(
-              fresh['tarif_konsultasi']
-                  .toString()
-                  .replaceAll(RegExp(r'[^0-9]'), ''),
-            );
+            final val = DokterProfileState.parseTarifKonsultasi(fresh['tarif_konsultasi']);
             if (val != null && val > 0) {
-              final formatted = val.toString().replaceAllMapped(
-                    RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))'),
-                    (m) => '${m[1]}.',
-                  );
-              _liveDoctor['price'] = 'Rp $formatted';
+              _liveDoctor['price'] = DokterProfileState.formatTarifRupiah(val);
             }
           }
           if (fresh['jadwal_konsultasi'] != null) {

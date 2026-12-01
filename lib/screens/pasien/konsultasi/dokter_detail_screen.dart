@@ -74,17 +74,9 @@ class _DokterDetailScreenState extends State<DokterDetailScreen> {
               'avatarUrl': d['foto_profile'],
           };
           if (d['tarif_konsultasi'] != null) {
-            final val = int.tryParse(
-              d['tarif_konsultasi']
-                  .toString()
-                  .replaceAll(RegExp(r'[^0-9]'), ''),
-            );
+            final val = DokterProfileState.parseTarifKonsultasi(d['tarif_konsultasi']);
             if (val != null && val > 0) {
-              final formatted = val.toString().replaceAllMapped(
-                    RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))'),
-                    (m) => '${m[1]}.',
-                  );
-              _liveDoctor['price'] = 'Rp $formatted';
+              _liveDoctor['price'] = DokterProfileState.formatTarifRupiah(val);
             }
           }
         });

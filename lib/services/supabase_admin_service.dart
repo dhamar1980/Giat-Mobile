@@ -1589,6 +1589,22 @@ class SupabaseAdminService {
     final Map<String, dynamic> doctorMap = profileRows.isNotEmpty
         ? _normalizeMap(profileRows.first.toColumnMap())
         : {'id_dokter': docId, 'nama': doctorName ?? 'Dokter GIAT'};
+    final bioMeta = _parseDokterBioMeta(doctorMap['bio']);
+    if (bioMeta['alamat_praktik']?.toString().trim().isNotEmpty == true) {
+      doctorMap['alamat_praktik'] = bioMeta['alamat_praktik'].toString().trim();
+    }
+    if (bioMeta['jadwal_praktik']?.toString().trim().isNotEmpty == true) {
+      doctorMap['jadwal_praktik'] = bioMeta['jadwal_praktik'].toString().trim();
+    }
+    if (bioMeta['jadwal_konsultasi'] != null) {
+      doctorMap['jadwal_konsultasi'] = bioMeta['jadwal_konsultasi'];
+    }
+    if (bioMeta['pengalaman']?.toString().trim().isNotEmpty == true) {
+      doctorMap['pengalaman'] = bioMeta['pengalaman'].toString().trim();
+    }
+    if (bioMeta['bio_text']?.toString().trim().isNotEmpty == true) {
+      doctorMap['bio_text'] = bioMeta['bio_text'].toString().trim();
+    }
 
     // 2. Pesan terbaru (Pesan terakhir yang dikirim oleh pasien ke dokter, unik per pasien)
     final msgRows = await _exec(
@@ -3310,11 +3326,44 @@ class SupabaseAdminService {
     final noSip = (data['no_sip'] ?? data['sip_number'] ?? current['no_sip'] ?? '-').toString().trim();
     final noHp = (data['no_hp'] ?? data['phone'] ?? current['no_hp'] ?? '').toString().trim();
     final email = (data['email'] ?? current['email'] ?? '').toString().trim();
-    final fotoProfile = (data['foto_profile'] ?? data['foto_profil'] ?? data['photo_url'] ?? current['foto_profile'])?.toString().trim();
-    final rawTarif = data['tarif_konsultasi'] ?? data['biaya_konsultasi'] ?? current['tarif_konsultasi'];
-    final tarifKonsultasi = int.tryParse(
-      (rawTarif ?? '').toString().replaceAll(RegExp(r'[^0-9]'), ''),
-    );
+
+    final hasExplicitPhoto = data.containsKey('foto_profile') ||
+        data.containsKey('foto_profil') ||
+        data.containsKey('photo_url');
+    final explicitPhoto = hasExplicitPhoto
+        ? (data['foto_profile'] ?? data['foto_profil'] ?? data['photo_url'])
+            ?.toString()
+            .trim()
+        : null;
+    if (explicitPhoto != null && explicitPhoto.length > 250) {
+      try {
+        await _exec('ALTER TABLE dokter ALTER COLUMN foto_profile TYPE TEXT');
+      } catch (_) {}
+    }
+
+    final hasExplicitTarif = data.containsKey('tarif_konsultasi') ||
+        data.containsKey('biaya_konsultasi');
+    int? tarifKonsultasi;
+    if (hasExplicitTarif) {
+      final rawTarif = data['tarif_konsultasi'] ?? data['biaya_konsultasi'];
+      if (rawTarif is int) {
+        tarifKonsultasi = rawTarif;
+      } else if (rawTarif is num) {
+        tarifKonsultasi = rawTarif.round();
+      } else if (rawTarif != null) {
+        var s = rawTarif.toString().trim().replaceAll(RegExp(r',\d{1,2}$'), '');
+        final clean = s.replaceAll(RegExp(r'[^0-9.]'), '');
+        if (RegExp(r'^\d+\.\d{1,2}$').hasMatch(clean)) {
+          tarifKonsultasi = double.tryParse(clean)?.round();
+        } else if (RegExp(r'^\d+(\.\d{3})+\.\d{1,2}$').hasMatch(clean)) {
+          tarifKonsultasi = int.tryParse(
+            clean.replaceFirst(RegExp(r'\.\d{1,2}$'), '').replaceAll('.', ''),
+          );
+        } else {
+          tarifKonsultasi = int.tryParse(clean.replaceAll('.', ''));
+        }
+      }
+    }
 
     if (data.containsKey('alamat_praktik') || data.containsKey('practice_address')) {
       currentBioMeta['alamat_praktik'] = (data['alamat_praktik'] ?? data['practice_address'] ?? '').toString().trim();
@@ -3363,7 +3412,7 @@ class SupabaseAdminService {
         'noSip': noSip,
         'noHp': noHp,
         'tarif': (tarifKonsultasi != null && tarifKonsultasi > 0) ? tarifKonsultasi : null,
-        'fotoProfile': (fotoProfile != null && fotoProfile.isNotEmpty) ? fotoProfile : null,
+        'fotoProfile': (explicitPhoto != null && explicitPhoto.isNotEmpty) ? explicitPhoto : null,
         'bio': newBioJson,
       },
     );
@@ -3392,7 +3441,7 @@ class SupabaseAdminService {
             nama: nama,
             email: email.isNotEmpty ? email : savedUser.email,
             noHp: noHp.isNotEmpty ? noHp : savedUser.noHp,
-            fotoProfile: (fotoProfile != null && fotoProfile.isNotEmpty) ? fotoProfile : savedUser.fotoProfile,
+            fotoProfile: (explicitPhoto != null && explicitPhoto.isNotEmpty) ? explicitPhoto : savedUser.fotoProfile,
             spesialisasi: spesialisasi,
             instansi: institusi,
             noStr: noStr,

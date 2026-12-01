@@ -205,13 +205,11 @@ class _DokterJadwalPraktikScreenState extends State<DokterJadwalPraktikScreen> {
     setState(() => _isSaving = true);
     try {
       final profileState = DokterProfileState.instance;
-      profileState.updateWeeklySchedules(_schedules);
-      await profileState.saveLocalProfileCache();
-
-      final summary = profileState.practiceSchedule;
+      final apiService = DokterApiService();
+      final summary = DokterDayPracticeSchedule.buildSummaryText(_schedules);
       final serialized = _schedules.map((d) => d.toJson()).toList();
 
-      await DokterApiService().updateProfile(
+      final res = await apiService.updateProfile(
         {
           'nama': profileState.doctorName,
           'spesialisasi': profileState.specialty,
@@ -224,6 +222,35 @@ class _DokterJadwalPraktikScreenState extends State<DokterJadwalPraktikScreen> {
         },
         doctorName: widget.doctorName ?? profileState.doctorName,
       );
+
+      if (!apiService.isTestMode && !res.success) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              res.message.isNotEmpty
+                  ? res.message
+                  : 'Gagal menyimpan jadwal praktik ke Supabase.',
+              style: GoogleFonts.inter(fontWeight: FontWeight.w600),
+            ),
+            backgroundColor: const Color(0xFFDC2626),
+            behavior: SnackBarBehavior.floating,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          ),
+        );
+        return;
+      }
+
+      if (res.success && res.data != null) {
+        profileState.applyProfileMap(
+          res.data!,
+          fallbackName: widget.doctorName ?? profileState.doctorName,
+          forceRefreshCoordinates: true,
+        );
+      } else {
+        profileState.updateWeeklySchedules(_schedules);
+      }
+      await profileState.saveLocalProfileCache();
 
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(

@@ -9,13 +9,11 @@ import '../../../services/storage_service.dart';
 import '../../../widgets/giat_real_map_widget.dart';
 import '../models/dokter_models.dart';
 import 'dokter_edit_informasi_screen.dart';
-import 'dokter_jadwal_praktik_screen.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // INFORMASI PROFILE DOKTER
-// - Tombol "Edit" (ikon pensil) di header -> Ganti Foto Profil (Kamera / Galeri)
+// - Ketuk Avatar (ikon kamera) -> Ganti Foto Profil (Kamera / Galeri)
 // - Kartu Informasi Profesional & Praktik -> Edit Informasi Dokter (seperti Pasien)
-// - Kartu Jadwal Praktik -> Ubah Jadwal Terima Konsultasi (tampil saat Pasien booking)
 // ─────────────────────────────────────────────────────────────────────────────
 
 class DokterInformasiProfileScreen extends StatefulWidget {
@@ -73,16 +71,6 @@ class _DokterInformasiProfileScreenState
         ),
       );
     }
-  }
-
-  Future<void> _navigateToJadwalPraktik() async {
-    await Navigator.of(context).push<bool>(
-      MaterialPageRoute(
-        builder: (_) => DokterJadwalPraktikScreen(
-          doctorName: DokterProfileState.instance.doctorName,
-        ),
-      ),
-    );
   }
 
   Future<void> _pickImage(
@@ -873,11 +861,6 @@ class _DokterInformasiProfileScreenState
                               },
                             ),
                           ),
-
-                          const SizedBox(height: 12),
-
-                          // Jadwal Praktik (Dapat Diubah & Sinkron ke Booking Pasien)
-                          _buildJadwalPraktikBlock(profileState),
                         ],
                       ),
                     ),
@@ -888,152 +871,6 @@ class _DokterInformasiProfileScreenState
           ),
         );
       },
-    );
-  }
-
-  Widget _buildJadwalPraktikBlock(DokterProfileState profileState) {
-    final schedules = profileState.weeklySchedules;
-
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 5),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            'Jadwal Praktik',
-            style: GoogleFonts.inter(
-              fontSize: 13.5,
-              fontWeight: FontWeight.w600,
-              color: const Color(0xFF0F172A),
-            ),
-          ),
-          const SizedBox(height: 6),
-          Container(
-            width: double.infinity,
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: _border),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.02),
-                  blurRadius: 6,
-                  offset: const Offset(0, 2),
-                ),
-              ],
-            ),
-            child: Material(
-              color: Colors.transparent,
-              child: InkWell(
-                borderRadius: BorderRadius.circular(14),
-                onTap: _navigateToJadwalPraktik,
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          const Icon(
-                            Icons.access_time_rounded,
-                            size: 19,
-                            color: _darkGreen,
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              profileState.practiceSchedule,
-                              style: GoogleFonts.inter(
-                                fontSize: 14,
-                                fontWeight: FontWeight.w600,
-                                color: const Color(0xFF0F172A),
-                              ),
-                            ),
-                          ),
-                          const Icon(
-                            Icons.chevron_right_rounded,
-                            size: 20,
-                            color: Color(0xFF94A3B8),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 12),
-                      const Divider(height: 1, color: Color(0xFFF1F5F9)),
-                      const SizedBox(height: 10),
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
-                        children: schedules.map((d) {
-                          final active = d.isOpen && d.slots.isNotEmpty;
-                          return Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 9,
-                              vertical: 4.5,
-                            ),
-                            decoration: BoxDecoration(
-                              color: active
-                                  ? const Color(0xFFECFDF5)
-                                  : const Color(0xFFF8FAFC),
-                              borderRadius: BorderRadius.circular(8),
-                              border: Border.all(
-                                color: active
-                                    ? const Color(0xFF86EFAC)
-                                    : const Color(0xFFE2E8F0),
-                              ),
-                            ),
-                            child: Text(
-                              active
-                                  ? '${d.dayName}: ${d.openTime}–${d.closeTime}'
-                                  : '${d.dayName}: Tutup',
-                              style: GoogleFonts.inter(
-                                fontSize: 11,
-                                fontWeight:
-                                    active ? FontWeight.w700 : FontWeight.w500,
-                                color: active
-                                    ? _darkGreen
-                                    : const Color(0xFF94A3B8),
-                              ),
-                            ),
-                          );
-                        }).toList(),
-                      ),
-                      const SizedBox(height: 12),
-                      SizedBox(
-                        width: double.infinity,
-                        child: OutlinedButton.icon(
-                          onPressed: _navigateToJadwalPraktik,
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: _darkGreen,
-                            side: const BorderSide(
-                              color: _darkGreen,
-                              width: 1.2,
-                            ),
-                            padding: const EdgeInsets.symmetric(vertical: 10),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                          ),
-                          icon: const Icon(
-                            Icons.edit_calendar_rounded,
-                            size: 16,
-                          ),
-                          label: Text(
-                            'Ubah Jadwal Terima Konsultasi',
-                            style: GoogleFonts.inter(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
     );
   }
 
@@ -1130,9 +967,9 @@ class _DokterInformasiProfileScreenState
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
-                      // Top Navigation Row: "Kembali" & Tombol "Edit" (ikon pensil -> Ganti Foto Profil)
+                      // Top Navigation Row: "Kembali"
                       Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        mainAxisAlignment: MainAxisAlignment.start,
                         children: [
                           GestureDetector(
                             onTap: () => Navigator.of(context).pop(),
@@ -1167,46 +1004,6 @@ class _DokterInformasiProfileScreenState
                                       fontSize: 13,
                                       fontWeight: FontWeight.w600,
                                       color: const Color(0xFF0F172A),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                          // Tombol Edit dengan ikon pensil untuk mengganti foto profil dokter (Kamera / Galeri)
-                          GestureDetector(
-                            onTap: () => _showChangeProfilePhotoModal(context),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 14,
-                                vertical: 7.5,
-                              ),
-                              decoration: BoxDecoration(
-                                color: Colors.white,
-                                borderRadius: BorderRadius.circular(24),
-                                boxShadow: [
-                                  BoxShadow(
-                                    color: Colors.black.withValues(alpha: 0.08),
-                                    blurRadius: 8,
-                                    offset: const Offset(0, 2),
-                                  ),
-                                ],
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  const Icon(
-                                    Icons.edit_outlined,
-                                    size: 15,
-                                    color: Color(0xFF065A37),
-                                  ),
-                                  const SizedBox(width: 5),
-                                  Text(
-                                    'Edit',
-                                    style: GoogleFonts.inter(
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w700,
-                                      color: const Color(0xFF065A37),
                                     ),
                                   ),
                                 ],

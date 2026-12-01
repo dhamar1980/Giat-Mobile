@@ -123,13 +123,9 @@ class _DokterHomeScreenState extends State<DokterHomeScreen>
       if (docMap['id_dokter'] != null) {
         _currentDoctorId = docMap['id_dokter'].toString().trim();
       }
-      DokterProfileState.instance.syncFromUser(
-        name: docMap['nama']?.toString(),
-        spec: docMap['spesialisasi']?.toString(),
-        inst: docMap['institusi']?.toString(),
-        str: docMap['no_str']?.toString(),
-        sip: docMap['no_sip']?.toString(),
-        avatar: docMap['foto_profil']?.toString() ?? docMap['foto_profile']?.toString(),
+      DokterProfileState.instance.applyProfileMap(
+        docMap,
+        fallbackName: widget.doctorName,
       );
     }
 

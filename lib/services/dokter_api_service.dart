@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 import 'api_client.dart';
 import 'api_response.dart';
 import 'satusehat_service.dart';
@@ -15,6 +16,7 @@ class DokterApiService {
   final ApiClient _client = ApiClient();
 
   bool get _isTest => Platform.environment.containsKey('FLUTTER_TEST');
+  bool get isTestMode => _isTest;
 
   // =========================================================================
   // 1. DASHBOARD & NOTIFIKASI
@@ -396,20 +398,23 @@ class DokterApiService {
     String? dokterId,
     String? doctorName,
   }) async {
-    if (!_isTest) {
-      try {
-        final profile = await SupabaseAdminService.instance.fetchDokterProfile(
-          dokterId: dokterId,
-          doctorName: doctorName,
+    if (_isTest) {
+      return ApiResponse.error(message: 'Test mode: local profile only.');
+    }
+    try {
+      final profile = await SupabaseAdminService.instance.fetchDokterProfile(
+        dokterId: dokterId,
+        doctorName: doctorName,
+      );
+      if (profile != null) {
+        return ApiResponse.success(
+          message: 'Berhasil memuat profil dokter dari database Supabase.',
+          data: profile,
+          statusCode: 200,
         );
-        if (profile != null) {
-          return ApiResponse.success(
-            message: 'Berhasil memuat profil dokter dari database Supabase.',
-            data: profile,
-            statusCode: 200,
-          );
-        }
-      } catch (_) {}
+      }
+    } catch (e) {
+      debugPrint('❌ [DokterApiService.getProfile] Supabase error: $e');
     }
 
     try {
@@ -430,31 +435,37 @@ class DokterApiService {
     String? dokterId,
     String? doctorName,
   }) async {
-    if (!_isTest) {
-      try {
-        final updated = await SupabaseAdminService.instance.updateDokterProfile(
-          data,
-          dokterId: dokterId,
-          doctorName: doctorName,
+    if (_isTest) {
+      return ApiResponse.error(message: 'Test mode: local state only.');
+    }
+    String? supabaseErr;
+    try {
+      final updated = await SupabaseAdminService.instance.updateDokterProfile(
+        data,
+        dokterId: dokterId,
+        doctorName: doctorName,
+      );
+      if (updated != null) {
+        unawaited(
+          SatuSehatService.instance.syncDokterToSatuSehat(
+            idDokter: updated['id_dokter']?.toString(),
+            nama: updated['nama']?.toString(),
+            noStr: updated['no_str']?.toString(),
+            noSip: updated['no_sip']?.toString(),
+            spesialisasi: updated['spesialisasi']?.toString(),
+            instansi: updated['institusi']?.toString(),
+          ),
         );
-        if (updated != null) {
-          unawaited(
-            SatuSehatService.instance.syncDokterToSatuSehat(
-              idDokter: updated['id_dokter']?.toString(),
-              nama: updated['nama']?.toString(),
-              noStr: updated['no_str']?.toString(),
-              noSip: updated['no_sip']?.toString(),
-              spesialisasi: updated['spesialisasi']?.toString(),
-              instansi: updated['institusi']?.toString(),
-            ),
-          );
-          return ApiResponse.success(
-            message: 'Profil dokter berhasil diperbarui di database Supabase.',
-            data: updated,
-            statusCode: 200,
-          );
-        }
-      } catch (_) {}
+        return ApiResponse.success(
+          message: 'Profil dokter berhasil diperbarui di database Supabase.',
+          data: updated,
+          statusCode: 200,
+        );
+      }
+      supabaseErr = 'ID dokter tidak ditemukan di database Supabase.';
+    } catch (e) {
+      supabaseErr = e.toString();
+      debugPrint('❌ [DokterApiService.updateProfile] Supabase error: $e');
     }
 
     try {
@@ -464,8 +475,10 @@ class DokterApiService {
         data: response.data?['data'] as Map<String, dynamic>?,
         statusCode: response.statusCode,
       );
-    } catch (e) {
-      return ApiResponse.error(message: ApiClient.getErrorMessage(e));
+    } catch (_) {
+      return ApiResponse.error(
+        message: 'Gagal menyimpan profil ke Supabase: $supabaseErr',
+      );
     }
   }
 
@@ -475,29 +488,32 @@ class DokterApiService {
     String? dokterId,
     String? doctorName,
   }) async {
-    if (!_isTest) {
-      try {
-        String? rawPath;
-        if (fileOrPath is File) {
-          rawPath = fileOrPath.path;
-        } else if (fileOrPath is String) {
-          rawPath = fileOrPath;
-        }
-        if (rawPath != null) {
-          final updated = await SupabaseAdminService.instance.updateDokterPhoto(
-            rawPath,
-            dokterId: dokterId,
-            doctorName: doctorName,
+    if (_isTest) {
+      return ApiResponse.error(message: 'Test mode: local state only.');
+    }
+    try {
+      String? rawPath;
+      if (fileOrPath is File) {
+        rawPath = fileOrPath.path;
+      } else if (fileOrPath is String) {
+        rawPath = fileOrPath;
+      }
+      if (rawPath != null) {
+        final updated = await SupabaseAdminService.instance.updateDokterPhoto(
+          rawPath,
+          dokterId: dokterId,
+          doctorName: doctorName,
+        );
+        if (updated != null) {
+          return ApiResponse.success(
+            message: 'Foto profil dokter berhasil diperbarui di database Supabase.',
+            data: updated,
+            statusCode: 200,
           );
-          if (updated != null) {
-            return ApiResponse.success(
-              message: 'Foto profil dokter berhasil diperbarui di database Supabase.',
-              data: updated,
-              statusCode: 200,
-            );
-          }
         }
-      } catch (_) {}
+      }
+    } catch (e) {
+      debugPrint('❌ [DokterApiService.updateFotoProfil] Supabase error: $e');
     }
 
     try {

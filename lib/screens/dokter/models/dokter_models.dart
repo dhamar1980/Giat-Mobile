@@ -997,6 +997,36 @@ class DokterProfileState extends ChangeNotifier {
     }
   }
 
+  static int? parseTarifKonsultasi(dynamic raw) {
+    if (raw == null) return null;
+    if (raw is int) return raw;
+    if (raw is num) return raw.round();
+    var s = raw.toString().trim();
+    if (s.isEmpty) return null;
+    // Strip trailing Indonesian decimal comma e.g. ",00"
+    s = s.replaceAll(RegExp(r',\d{1,2}$'), '');
+    final cleanNum = s.replaceAll(RegExp(r'[^0-9.]'), '');
+    if (cleanNum.isEmpty) return null;
+    // Postgres numeric string format e.g. "150000.00" or "150000.5"
+    if (RegExp(r'^\d+\.\d{1,2}$').hasMatch(cleanNum)) {
+      return double.tryParse(cleanNum)?.round();
+    }
+    // Thousand separator + decimal e.g. "150.000.00"
+    if (RegExp(r'^\d+(\.\d{3})+\.\d{1,2}$').hasMatch(cleanNum)) {
+      final withoutDec = cleanNum.replaceFirst(RegExp(r'\.\d{1,2}$'), '');
+      return int.tryParse(withoutDec.replaceAll('.', ''));
+    }
+    return int.tryParse(cleanNum.replaceAll('.', ''));
+  }
+
+  static String formatTarifRupiah(int amount) {
+    final digits = amount.toString().replaceAllMapped(
+          RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))'),
+          (m) => '${m[1]}.',
+        );
+    return 'Rp $digits';
+  }
+
   int get consultationFee => _consultationFee;
   set consultationFee(int val) {
     if (_consultationFee != val && val >= 0) {
@@ -1005,13 +1035,7 @@ class DokterProfileState extends ChangeNotifier {
     }
   }
 
-  String get formattedConsultationFee {
-    final digits = _consultationFee.toString().replaceAllMapped(
-          RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))'),
-          (m) => '${m[1]}.',
-        );
-    return 'Rp $digits';
-  }
+  String get formattedConsultationFee => formatTarifRupiah(_consultationFee);
 
   String get experience => _experience;
   set experience(String val) {
@@ -1142,10 +1166,13 @@ class DokterProfileState extends ChangeNotifier {
     }
   }
 
-  Future<void> saveLocalProfileCache() async {
+  Future<void> saveLocalProfileCache({String? userId}) async {
     try {
       final prefs = await SharedPreferences.getInstance();
+      final savedUser = userId != null ? null : await StorageService().getUser();
+      final effectiveUserId = (userId ?? savedUser?.id.toString() ?? '').trim();
       final payload = {
+        if (effectiveUserId.isNotEmpty) 'cached_user_id': effectiveUserId,
         'nama': _doctorName,
         'spesialisasi': _specialty,
         'no_str': _strNumber,
@@ -1176,11 +1203,107 @@ class DokterProfileState extends ChangeNotifier {
     } catch (_) {}
   }
 
+  Future<void> resetForLogout() async {
+    _doctorName = '';
+    _specialty = '';
+    _strNumber = '1234567890123456';
+    _sipNumber = 'SIP/123/456/2023';
+    _institution = 'RSD dr. Soebandi Jember';
+    _practiceAddress = 'Jl. Dr. Soebandi No. 124, Patrang, Jember';
+    _practiceSchedule = 'Senin - Jumat, 09:00 - 17:00';
+    _phone = '081234567890';
+    _email = '';
+    _consultationFee = 150000;
+    _experience = '10 tahun';
+    _bioText =
+        'Dokter yang memberikan layanan konsultasi kesehatan secara daring melalui GIAT. Berkomitmen untuk memberikan penanganan medis yang akurat dan empati bagi pasien dengan gangguan ginjal dan tekanan darah tinggi.';
+    _weeklySchedules = DokterDayPracticeSchedule.defaultWeeklySchedules();
+    _latitude = -8.1518;
+    _longitude = 113.7153;
+    _hasCustomCoordinates = false;
+    avatarType = 'default';
+    avatarPath = '';
+    notifyListeners();
+    await clearLocalProfileCache();
+  }
+
+  /// Terapkan peta profil dokter hasil fetch/update Supabase atau API ke state
+  void applyProfileMap(
+    Map<String, dynamic> data, {
+    String? fallbackName,
+    bool forceRefreshCoordinates = false,
+  }) {
+    final userObj = data['user'] is Map
+        ? Map<String, dynamic>.from(data['user'] as Map)
+        : null;
+    final docObj = data['dokter'] is Map
+        ? Map<String, dynamic>.from(data['dokter'] as Map)
+        : data;
+
+    final fetchedName =
+        userObj?['nama'] ?? docObj['nama'] ?? docObj['name'] ?? fallbackName;
+    final fetchedSpec = docObj['spesialisasi'] ?? docObj['specialty'];
+    final fetchedStr = docObj['no_str'] ?? docObj['str'];
+    final fetchedSip = docObj['no_sip'] ?? docObj['sip'];
+    final fetchedInst =
+        docObj['institusi'] ?? docObj['instansi'] ?? docObj['institution'];
+    final fetchedAlamat =
+        docObj['alamat_praktik'] ?? docObj['alamat'] ?? fetchedInst;
+    final fetchedJadwal = docObj['jadwal_praktik'] ?? docObj['jam_operasional'];
+    final fetchedAvatar = userObj?['foto_profile'] ??
+        userObj?['foto_profil'] ??
+        docObj['foto_profile'] ??
+        docObj['foto_profil'];
+    final fetchedPhone = docObj['no_hp'] ?? userObj?['no_hp'];
+    final fetchedEmail = userObj?['email'] ?? docObj['email'];
+    final fetchedFee = parseTarifKonsultasi(
+      docObj['tarif_konsultasi'] ?? docObj['biaya_konsultasi'],
+    );
+    final fetchedExp = docObj['pengalaman'] ?? docObj['experience'];
+    final fetchedBioText = docObj['bio_text'] ?? docObj['tentang_dokter'];
+    final fetchedWeekly = docObj['jadwal_konsultasi'] != null
+        ? DokterDayPracticeSchedule.parseWeeklyList(docObj['jadwal_konsultasi'])
+        : null;
+    final fetchedLat = double.tryParse((docObj['latitude'] ?? '').toString());
+    final fetchedLng = double.tryParse((docObj['longitude'] ?? '').toString());
+
+    if ((forceRefreshCoordinates || !_hasCustomCoordinates) &&
+        fetchedLat != null &&
+        fetchedLng != null) {
+      _latitude = fetchedLat;
+      _longitude = fetchedLng;
+      if (forceRefreshCoordinates) {
+        _hasCustomCoordinates = false;
+      }
+    }
+
+    syncFromUser(
+      name: fetchedName?.toString(),
+      spec: fetchedSpec?.toString(),
+      str: fetchedStr?.toString(),
+      sip: fetchedSip?.toString(),
+      inst: fetchedInst?.toString(),
+      address: (!forceRefreshCoordinates && _hasCustomCoordinates)
+          ? _practiceAddress
+          : fetchedAlamat?.toString(),
+      schedule: fetchedJadwal?.toString(),
+      avatar: fetchedAvatar?.toString(),
+      phone: fetchedPhone?.toString(),
+      email: fetchedEmail?.toString(),
+      fee: fetchedFee,
+      experience: fetchedExp?.toString(),
+      bioText: fetchedBioText?.toString(),
+      weeklySchedules: fetchedWeekly,
+    );
+  }
+
   /// Sinkronkan profil dokter dari StorageService, cache lokal, dan API Backend / Supabase
   Future<void> loadProfile({String? fallbackName}) async {
+    String? currentUserId;
     try {
       final savedUser = await StorageService().getUser();
       if (savedUser != null && savedUser.nama.isNotEmpty) {
+        currentUserId = savedUser.id.toString().trim();
         syncFromUser(
           name: savedUser.nama,
           spec: savedUser.spesialisasi,
@@ -1203,19 +1326,27 @@ class DokterProfileState extends ChangeNotifier {
         final decoded = jsonDecode(rawExtra);
         if (decoded is Map) {
           final m = Map<String, dynamic>.from(decoded);
-          final cachedSchedules = m['jadwal_konsultasi'] != null
-              ? DokterDayPracticeSchedule.parseWeeklyList(m['jadwal_konsultasi'])
-              : null;
-          syncFromUser(
-            address: m['alamat_praktik']?.toString(),
-            schedule: m['jadwal_praktik']?.toString(),
-            phone: m['no_hp']?.toString(),
-            email: m['email']?.toString(),
-            fee: int.tryParse((m['tarif_konsultasi'] ?? '').toString()),
-            experience: m['pengalaman']?.toString(),
-            bioText: m['bio_text']?.toString(),
-            weeklySchedules: cachedSchedules,
-          );
+          final cachedUid = m['cached_user_id']?.toString().trim();
+          final sameAccount = cachedUid == null ||
+              cachedUid.isEmpty ||
+              currentUserId == null ||
+              currentUserId.isEmpty ||
+              cachedUid == currentUserId;
+          if (sameAccount) {
+            final cachedSchedules = m['jadwal_konsultasi'] != null
+                ? DokterDayPracticeSchedule.parseWeeklyList(m['jadwal_konsultasi'])
+                : null;
+            syncFromUser(
+              address: m['alamat_praktik']?.toString(),
+              schedule: m['jadwal_praktik']?.toString(),
+              phone: m['no_hp']?.toString(),
+              email: m['email']?.toString(),
+              fee: parseTarifKonsultasi(m['tarif_konsultasi']),
+              experience: m['pengalaman']?.toString(),
+              bioText: m['bio_text']?.toString(),
+              weeklySchedules: cachedSchedules,
+            );
+          }
         }
       }
     } catch (_) {}
@@ -1223,52 +1354,12 @@ class DokterProfileState extends ChangeNotifier {
     try {
       final res = await DokterApiService().getProfile(doctorName: fallbackName);
       if (res.success && res.data != null) {
-        final data = res.data!;
-        final userObj = data['user'] as Map<String, dynamic>?;
-        final docObj = data['dokter'] as Map<String, dynamic>? ?? data;
-
-        final fetchedName = userObj?['nama'] ?? docObj['nama'] ?? docObj['name'] ?? fallbackName;
-        final fetchedSpec = docObj['spesialisasi'] ?? docObj['specialty'];
-        final fetchedStr = docObj['no_str'] ?? docObj['str'];
-        final fetchedSip = docObj['no_sip'] ?? docObj['sip'];
-        final fetchedInst = docObj['institusi'] ?? docObj['instansi'] ?? docObj['institution'];
-        final fetchedAlamat = docObj['alamat_praktik'] ?? docObj['alamat'] ?? fetchedInst;
-        final fetchedJadwal = docObj['jadwal_praktik'] ?? docObj['jam_operasional'];
-        final fetchedAvatar = userObj?['foto_profile'] ?? userObj?['foto_profil'] ?? docObj['foto_profile'] ?? docObj['foto_profil'];
-        final fetchedPhone = docObj['no_hp'] ?? userObj?['no_hp'];
-        final fetchedEmail = userObj?['email'] ?? docObj['email'];
-        final fetchedFee = int.tryParse(
-          (docObj['tarif_konsultasi'] ?? '').toString().replaceAll(RegExp(r'[^0-9]'), ''),
+        applyProfileMap(
+          res.data!,
+          fallbackName: fallbackName,
+          forceRefreshCoordinates: true,
         );
-        final fetchedExp = docObj['pengalaman'] ?? docObj['experience'];
-        final fetchedBioText = docObj['bio_text'] ?? docObj['tentang_dokter'];
-        final fetchedWeekly = docObj['jadwal_konsultasi'] != null
-            ? DokterDayPracticeSchedule.parseWeeklyList(docObj['jadwal_konsultasi'])
-            : null;
-        final fetchedLat = double.tryParse((docObj['latitude'] ?? '').toString());
-        final fetchedLng = double.tryParse((docObj['longitude'] ?? '').toString());
-
-        if (!_hasCustomCoordinates && fetchedLat != null && fetchedLng != null) {
-          _latitude = fetchedLat;
-          _longitude = fetchedLng;
-        }
-
-        syncFromUser(
-          name: fetchedName?.toString(),
-          spec: fetchedSpec?.toString(),
-          str: fetchedStr?.toString(),
-          sip: fetchedSip?.toString(),
-          inst: fetchedInst?.toString(),
-          address: _hasCustomCoordinates ? _practiceAddress : fetchedAlamat?.toString(),
-          schedule: fetchedJadwal?.toString(),
-          avatar: fetchedAvatar?.toString(),
-          phone: fetchedPhone?.toString(),
-          email: fetchedEmail?.toString(),
-          fee: fetchedFee,
-          experience: fetchedExp?.toString(),
-          bioText: fetchedBioText?.toString(),
-          weeklySchedules: fetchedWeekly,
-        );
+        await saveLocalProfileCache(userId: currentUserId);
       }
     } catch (_) {}
   }

@@ -81,17 +81,13 @@ class _DokterListScreenState extends State<DokterListScreen> {
     // Format harga
     String formattedPrice = 'Rp 150.000';
     if (tarif != null) {
-      if (tarif is num) {
-        formattedPrice = 'Rp ${tarif.toInt().toString().replaceAllMapped(RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))'), (m) => '${m[1]}.')}';
+      final s = tarif.toString().trim();
+      if (s.startsWith('Rp')) {
+        formattedPrice = s;
       } else {
-        final s = tarif.toString();
-        if (s.startsWith('Rp')) {
-          formattedPrice = s;
-        } else {
-          final val = double.tryParse(s.replaceAll(RegExp(r'[^0-9.]'), ''))?.toInt();
-          if (val != null) {
-            formattedPrice = 'Rp ${val.toString().replaceAllMapped(RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))'), (m) => '${m[1]}.')}';
-          }
+        final val = DokterProfileState.parseTarifKonsultasi(tarif);
+        if (val != null && val > 0) {
+          formattedPrice = DokterProfileState.formatTarifRupiah(val);
         }
       }
     }

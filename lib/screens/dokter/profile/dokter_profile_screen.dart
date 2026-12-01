@@ -89,9 +89,7 @@ class _DokterProfileScreenState extends State<DokterProfileScreen> {
             ),
             onPressed: () async {
               Navigator.pop(ctx);
-              DokterProfileState.instance.resetAvatar();
-              DokterProfileState.instance.syncFromUser(name: '', spec: '');
-              await DokterProfileState.instance.clearLocalProfileCache();
+              await DokterProfileState.instance.resetForLogout();
               if (widget.onLogout != null) {
                 widget.onLogout!();
               } else {

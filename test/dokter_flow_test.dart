@@ -329,11 +329,12 @@ void main() {
     expect(find.text('Profil Dokter'), findsWidgets);
     expect(find.text('Dr. Andi Pratama'), findsWidgets);
     expect(find.text('Profile Dokter'), findsOneWidget);
+    expect(find.text('Atur Jadwal Praktik'), findsOneWidget);
     expect(find.text('Notifikasi'), findsOneWidget);
     expect(find.text('Keamanan'), findsOneWidget);
     expect(find.text('Keluar'), findsOneWidget);
 
-    // 1. Test Navigasi ke Detail Profile Dokter & Modal Ganti Foto Profil (Tombol Edit Kuning)
+    // 1. Test Navigasi ke Detail Profile Dokter & Modal Ganti Foto Profil lewat avatar
     await tester.tap(find.text('Profile Dokter'));
     await tester.pumpAndSettle();
 
@@ -344,10 +345,12 @@ void main() {
     expect(find.text('No. SIP'), findsOneWidget);
     expect(find.text('Institusi'), findsOneWidget);
     expect(find.text('RSD dr. Soebandi Jember'), findsWidgets);
+    expect(find.text('Biaya & Pengalaman'), findsOneWidget);
     expect(find.text('Praktik'), findsOneWidget);
     expect(find.text('Alamat Praktik'), findsOneWidget);
     expect(find.text('Jl. Dr. Soebandi No. 124, Patrang, Jember'), findsWidgets);
-    expect(find.text('Jadwal Praktik'), findsOneWidget);
+    expect(find.text('Jadwal Praktik'), findsNothing);
+    expect(find.byIcon(Icons.edit_outlined), findsNothing);
 
     // Tap Avatar / Foto Profil untuk memicu modal ganti foto profil
     await tester.tap(find.byType(ClipOval).first);

@@ -5,13 +5,14 @@ import 'package:giat/screens/dokter/models/dokter_models.dart';
 import 'package:giat/screens/dokter/profile/dokter_edit_informasi_screen.dart';
 import 'package:giat/screens/dokter/profile/dokter_informasi_profile_screen.dart';
 import 'package:giat/screens/dokter/profile/dokter_jadwal_praktik_screen.dart';
+import 'package:giat/screens/dokter/profile/dokter_profile_screen.dart';
 import 'package:giat/screens/pasien/konsultasi/dokter_detail_screen.dart';
 import 'package:giat/screens/pasien/konsultasi/jadwalkan_konsultasi_screen.dart';
 
 void main() {
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
-    DokterProfileState.instance.resetAvatar();
+    await DokterProfileState.instance.resetForLogout();
     DokterProfileState.instance.updateWeeklySchedules(
       DokterDayPracticeSchedule.defaultWeeklySchedules(),
     );
@@ -28,7 +29,7 @@ void main() {
   });
 
   testWidgets(
-    '1. Tombol Edit dengan icon pensil pada halaman profile dokter membuka modal Ganti Foto Profil (Kamera & Galeri)',
+    '1. Tombol Edit (ikon pensil) dan Jadwal Praktik duplikat sudah dihapus dari halaman Profile Dokter, ganti foto lewat avatar',
     (tester) async {
       tester.view.physicalSize = const Size(450, 950);
       tester.view.devicePixelRatio = 1.0;
@@ -44,19 +45,22 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Pastikan tombol Edit dengan icon pensil tersedia di header
-      expect(find.byIcon(Icons.edit_outlined), findsOneWidget);
-      expect(find.text('Edit'), findsOneWidget);
+      // Pastikan tombol Edit dengan icon pensil sudah dihapus (tidak ada duplikasi)
+      expect(find.byIcon(Icons.edit_outlined), findsNothing);
+      expect(find.text('Edit'), findsNothing);
 
-      // Ketuk tombol Edit (icon pensil)
-      await tester.tap(find.text('Edit'));
+      // Pastikan section Jadwal Praktik duplikat sudah dihapus dari halaman info profile
+      expect(find.text('Jadwal Praktik'), findsNothing);
+      expect(find.text('Ubah Jadwal Terima Konsultasi'), findsNothing);
+
+      // Ketuk avatar foto profil (ikon kamera) untuk mengganti foto profil
+      await tester.tap(find.byIcon(Icons.camera_alt_rounded).first);
       await tester.pumpAndSettle();
 
       // Pastikan modal ganti foto profil muncul dengan pilihan Kamera & Galeri
       expect(find.text('Ganti Foto Profil'), findsOneWidget);
       expect(find.text('Ambil Foto dari Kamera'), findsOneWidget);
       expect(find.text('Pilih dari Galeri Foto'), findsOneWidget);
-      expect(find.byIcon(Icons.camera_alt_rounded), findsWidgets);
       expect(find.byIcon(Icons.photo_library_rounded), findsOneWidget);
     },
   );
@@ -106,11 +110,26 @@ void main() {
       expect(find.text('STR-GINJAL-2026'), findsOneWidget);
       expect(find.text('SIP-JEMBER-889'), findsOneWidget);
       expect(find.textContaining('Rp 175.000'), findsOneWidget);
+
+      // Simulasikan keluar dan masuk kembali ke DokterInformasiProfileScreen:
+      // biaya konsultasi harus tetap Rp 175.000 (tidak kembali ke Rp 150.000)
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: DokterInformasiProfileScreen(
+            doctorName: 'dr. Budi Santoso, Sp.PD-KGH',
+            specialty: 'Spesialis Ginjal & Hipertensi',
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Rp 175.000'), findsOneWidget);
     },
   );
 
   testWidgets(
-    '3. Dokter mengubah Jadwal Praktik & jam terima konsultasi lalu jadwal tersebut tampil di halaman Booking Pasien',
+    '3. Dokter mengubah Jadwal Praktik melalui menu Atur Jadwal Praktik di DokterProfileScreen lalu sinkron ke Booking Pasien',
     (tester) async {
       tester.view.physicalSize = const Size(450, 1100);
       tester.view.devicePixelRatio = 1.0;
@@ -118,17 +137,18 @@ void main() {
 
       await tester.pumpWidget(
         const MaterialApp(
-          home: DokterInformasiProfileScreen(
+          home: DokterProfileScreen(
             doctorName: 'dr. Budi Santoso, Sp.PD',
+            specialty: 'Dokter Spesialis Penyakit Dalam',
           ),
         ),
       );
       await tester.pumpAndSettle();
 
-      // Buka halaman pengaturan jadwal praktik dari kartu Jadwal Praktik
-      await tester.ensureVisible(find.text('Ubah Jadwal Terima Konsultasi'));
+      // Buka halaman pengaturan jadwal praktik dari menu Atur Jadwal Praktik pada DokterProfileScreen
+      await tester.ensureVisible(find.text('Atur Jadwal Praktik'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Ubah Jadwal Terima Konsultasi'));
+      await tester.tap(find.text('Atur Jadwal Praktik'));
       await tester.pumpAndSettle();
 
       expect(find.byType(DokterJadwalPraktikScreen), findsOneWidget);
@@ -214,6 +234,28 @@ void main() {
       expect(find.text('Jadwal Praktik'), findsOneWidget);
       expect(find.text('08:00 - 16:00'), findsWidgets);
       expect(find.text('Tutup'), findsOneWidget);
+    },
+  );
+
+  test(
+    '4. Parsing tarif_konsultasi Postgres numeric ("150000.00") akurat dan tidak berlipat 100x',
+    () async {
+      expect(DokterProfileState.parseTarifKonsultasi('150000.00'), 150000);
+      expect(DokterProfileState.parseTarifKonsultasi('225000.5'), 225001);
+      expect(DokterProfileState.parseTarifKonsultasi('Rp 175.000'), 175000);
+      expect(DokterProfileState.parseTarifKonsultasi('Rp 200.000,00'), 200000);
+      expect(DokterProfileState.parseTarifKonsultasi(185000), 185000);
+      expect(DokterProfileState.formatTarifRupiah(225000), 'Rp 225.000');
+
+      DokterProfileState.instance.applyProfileMap({
+        'nama': 'dr. Andi Wijaya, Sp.PD-KGH',
+        'tarif_konsultasi': '225000.00',
+      });
+      expect(DokterProfileState.instance.consultationFee, 225000);
+      expect(DokterProfileState.instance.formattedConsultationFee, 'Rp 225.000');
+
+      await DokterProfileState.instance.resetForLogout();
+      expect(DokterProfileState.instance.consultationFee, 150000);
     },
   );
 }

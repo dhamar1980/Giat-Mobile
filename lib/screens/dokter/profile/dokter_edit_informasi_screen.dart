@@ -104,10 +104,25 @@ class _DokterEditInformasiScreenState extends State<DokterEditInformasiScreen> {
     final phone = _phoneCtrl.text.trim();
     final exp = _expCtrl.text.trim();
     final rawFee = _feeCtrl.text.replaceAll(RegExp(r'[^0-9]'), '');
-    final fee = int.tryParse(rawFee) ?? DokterProfileState.instance.consultationFee;
+    final fee = int.tryParse(rawFee);
     final bio = _bioCtrl.text.trim();
     final inst = _instCtrl.text.trim();
     final address = _addressCtrl.text.trim();
+
+    if (fee == null || fee <= 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Biaya konsultasi harus berupa angka lebih dari Rp 0',
+            style: GoogleFonts.inter(fontWeight: FontWeight.w600),
+          ),
+          backgroundColor: const Color(0xFFDC2626),
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+        ),
+      );
+      return;
+    }
 
     if (name.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -143,46 +158,7 @@ class _DokterEditInformasiScreenState extends State<DokterEditInformasiScreen> {
 
     try {
       final profileState = DokterProfileState.instance;
-      if (_pickedLat != null && _pickedLng != null) {
-        profileState.updatePracticeCoordinates(
-          lat: _pickedLat!,
-          lng: _pickedLng!,
-          address: address.isNotEmpty ? address : null,
-          institutionName: inst.isNotEmpty ? inst : null,
-        );
-      }
-
-      profileState.syncFromUser(
-        name: name,
-        spec: spec,
-        str: str.isNotEmpty ? str : '-',
-        sip: sip.isNotEmpty ? sip : '-',
-        inst: inst.isNotEmpty ? inst : profileState.institution,
-        address: address.isNotEmpty ? address : profileState.practiceAddress,
-        phone: phone,
-        fee: fee,
-        experience: exp.isNotEmpty ? exp : profileState.experience,
-        bioText: bio.isNotEmpty ? bio : profileState.bioText,
-      );
-      await profileState.saveLocalProfileCache();
-
-      // Simpan ke local user cache
-      try {
-        final currentUser = await StorageService().getUser();
-        if (currentUser != null) {
-          await StorageService().saveUser(
-            currentUser.copyWith(
-              nama: name,
-              noHp: phone.isNotEmpty ? phone : currentUser.noHp,
-              spesialisasi: spec,
-              instansi: inst.isNotEmpty ? inst : currentUser.instansi,
-              noStr: str.isNotEmpty ? str : currentUser.noStr,
-              noSip: sip.isNotEmpty ? sip : currentUser.noSip,
-              alamat: address.isNotEmpty ? address : currentUser.alamat,
-            ),
-          );
-        }
-      } catch (_) {}
+      final apiService = DokterApiService();
 
       final payload = <String, dynamic>{
         'nama': name,
@@ -202,10 +178,77 @@ class _DokterEditInformasiScreenState extends State<DokterEditInformasiScreen> {
         if (_pickedLng != null) 'longitude': _pickedLng,
       };
 
-      await DokterApiService().updateProfile(
+      final res = await apiService.updateProfile(
         payload,
         doctorName: widget.initialDoctorName ?? name,
       );
+
+      if (!apiService.isTestMode && !res.success) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              res.message.isNotEmpty
+                  ? res.message
+                  : 'Gagal menyimpan perubahan profil ke Supabase.',
+              style: GoogleFonts.inter(fontWeight: FontWeight.w600),
+            ),
+            backgroundColor: const Color(0xFFDC2626),
+            behavior: SnackBarBehavior.floating,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          ),
+        );
+        return;
+      }
+
+      if (_pickedLat != null && _pickedLng != null) {
+        profileState.updatePracticeCoordinates(
+          lat: _pickedLat!,
+          lng: _pickedLng!,
+          address: address.isNotEmpty ? address : null,
+          institutionName: inst.isNotEmpty ? inst : null,
+        );
+      }
+
+      if (res.success && res.data != null) {
+        profileState.applyProfileMap(
+          res.data!,
+          fallbackName: name,
+          forceRefreshCoordinates: true,
+        );
+      } else {
+        profileState.syncFromUser(
+          name: name,
+          spec: spec,
+          str: str.isNotEmpty ? str : '-',
+          sip: sip.isNotEmpty ? sip : '-',
+          inst: inst.isNotEmpty ? inst : profileState.institution,
+          address: address.isNotEmpty ? address : profileState.practiceAddress,
+          phone: phone,
+          fee: fee,
+          experience: exp.isNotEmpty ? exp : profileState.experience,
+          bioText: bio.isNotEmpty ? bio : profileState.bioText,
+        );
+      }
+      await profileState.saveLocalProfileCache();
+
+      // Simpan ke local user cache
+      try {
+        final currentUser = await StorageService().getUser();
+        if (currentUser != null) {
+          await StorageService().saveUser(
+            currentUser.copyWith(
+              nama: profileState.doctorName,
+              noHp: profileState.phone.isNotEmpty ? profileState.phone : currentUser.noHp,
+              spesialisasi: profileState.specialty,
+              instansi: profileState.institution,
+              noStr: profileState.strNumber,
+              noSip: profileState.sipNumber,
+              alamat: profileState.practiceAddress,
+            ),
+          );
+        }
+      } catch (_) {}
 
       if (!mounted) return;
       Navigator.pop(context, true);
