@@ -98,7 +98,7 @@ class _DaftarObatScreenState extends State<DaftarObatScreen> {
     if (s == 'menunggu_konfirmasi') return 'Menunggu Konfirmasi';
     if (s == 'diproses') return 'Sedang Diproses';
     if (s == 'dikirim') return 'Dalam Pengiriman';
-    if (s == 'selesai') return 'Pesanan Selesai';
+    if (s == 'selesai') return 'Selesai Diterima';
     if (s == 'dibatalkan') return 'Dibatalkan';
     return raw.isNotEmpty ? raw : 'Sedang Diproses';
   }
@@ -1222,6 +1222,27 @@ class _DaftarObatScreenState extends State<DaftarObatScreen> {
           ? List<Map<String, dynamic>>.from(
               (_activeOrder!['items'] as List).whereType<Map>())
           : null;
+      final apotekMap = _activeOrder!['apotek'] is Map
+          ? _activeOrder!['apotek'] as Map
+          : null;
+      double? aptLat;
+      double? aptLng;
+      final rawLatLng = (_activeOrder!['lokasi_lat_long_apotek'] ??
+              apotekMap?['lokasi_lat_long'])
+          ?.toString();
+      if (rawLatLng != null && rawLatLng.contains(',')) {
+        final parts = rawLatLng.split(',');
+        if (parts.length >= 2) {
+          aptLat = double.tryParse(parts[0].trim());
+          aptLng = double.tryParse(parts[1].trim());
+        }
+      }
+      final rawStatus = _activeOrder!['status_pesanan']?.toString() ??
+          'menunggu_konfirmasi';
+      final isAmbil = (_activeOrder!['metode_pengambilan'] ?? '')
+          .toString()
+          .toLowerCase()
+          .contains('ambil');
       final total = double.tryParse((_activeOrder!['total_bayar'] ??
                   _activeOrder!['total_harga'] ??
                   0)
@@ -1231,16 +1252,40 @@ class _DaftarObatScreenState extends State<DaftarObatScreen> {
       orderData = OrderCheckoutData(
         idPesanan: pesananUuid,
         orderNumber: orderNoForDetail(orderId),
+        prescriptionNumber: (_activeOrder!['no_resep'] ??
+                _activeOrder!['id_resep'] ??
+                '')
+            .toString(),
         recipientName:
             _activeOrder!['nama_penerima']?.toString() ?? widget.userName,
         recipientPhone: _activeOrder!['no_hp_penerima']?.toString() ?? '',
         recipientAddress: _activeOrder!['alamat_pengiriman']?.toString() ?? '',
-        statusPesanan: _activeOrder!['status_pesanan']?.toString() ??
-            'menunggu_konfirmasi',
+        pickupMethod: isAmbil ? 'Ambil di Apotek' : 'Antar ke Alamat',
+        paymentMethod: (_activeOrder!['metode_pembayaran'] ?? 'Midtrans Snap')
+            .toString()
+            .replaceAll('_', ' ')
+            .toUpperCase(),
+        statusPesanan: rawStatus,
         statusPembayaran:
             _activeOrder!['status_pembayaran']?.toString() ?? 'lunas',
         totalAmount: total,
         totalAmountFormatted: 'Rp. ${total.toString()},00',
+        apotekId: _activeOrder!['id_apotek']?.toString(),
+        apotekName: (_activeOrder!['nama_apotek'] ??
+                apotekMap?['nama_apotek'] ??
+                apotekMap?['nama'] ??
+                'Apotek Mitra GIAT')
+            .toString(),
+        apotekAddress: (_activeOrder!['alamat_apotek'] ??
+                apotekMap?['alamat'] ??
+                '')
+            .toString(),
+        apotekLat: aptLat,
+        apotekLng: aptLng,
+        createdAt: _activeOrder!['created_at']?.toString(),
+        updatedAt: _activeOrder!['updated_at']?.toString(),
+        progressStep: int.tryParse(
+            (_activeOrder!['progress_step'] ?? '').toString()),
         items: items,
       );
     }

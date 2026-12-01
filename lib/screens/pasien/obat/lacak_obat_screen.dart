@@ -11,6 +11,7 @@ import '../../../services/pasien_api_service.dart';
 import '../../../services/supabase_admin_service.dart';
 import '../../../services/storage_service.dart';
 import '../../../services/jember_location_service.dart';
+import '../../../utils/time_utils.dart';
 import '../../../widgets/app_top_action_pill.dart';
 import '../../../widgets/giat_real_map_widget.dart';
 
@@ -59,6 +60,12 @@ class _LacakObatScreenState extends State<LacakObatScreen> {
   String _recipientAddress = 'Jl. Kalimantan No. 37, Sumbersari, Jember, Jawa Timur 68121';
   String _namaApotek = 'Apotek Kimia Farma Jember';
   String _alamatApotek = 'Jl. Gajah Mada No. 175, Kaliwates, Jember';
+  String _metodePengambilan = 'antar';
+  String _paymentMethod = 'Midtrans Snap';
+  String? _createdAt;
+  String? _updatedAt;
+  int? _progressStep;
+  bool _hasPrescription = false;
   List<Map<String, dynamic>> _orderItems = [];
 
   // ── Real-Time Jember Live Map & Courier Telemetry State ──
@@ -93,18 +100,61 @@ class _LacakObatScreenState extends State<LacakObatScreen> {
   Timer? _liveSimTimer;
   Timer? _firebasePollTimer;
 
+  bool get _isOrderCompleted {
+    final s = _displayStatusPesanan.toLowerCase();
+    return s.contains('selesai') || s.contains('terima');
+  }
+
+  bool get _isOrderCancelled =>
+      _displayStatusPesanan.toLowerCase().contains('batal');
+
+  bool get _isSelfPickup =>
+      _metodePengambilan.toLowerCase().contains('ambil');
+
+  double _progressForStatus(String status, {int? progressStep}) {
+    final s = status.toLowerCase().trim();
+    if (s.contains('selesai') || s.contains('terima')) return 1.0;
+    if (s.contains('batal')) return 0.0;
+    if (s.contains('kirim') || s.contains('antar')) return 0.65;
+    if (s.contains('proses') || s.contains('racik') || s.contains('kemas')) {
+      return 0.35;
+    }
+    if (progressStep != null && progressStep >= 5) return 1.0;
+    return 0.12;
+  }
+
   @override
   void initState() {
     super.initState();
     _pesananUuid = widget.pesananId ?? widget.orderData?.idPesanan;
     _displayOrderNo = widget.orderData?.orderNumber ?? widget.orderId;
-    _displayStatusPesanan = widget.orderData != null
-        ? _formatStatusPesanan(widget.orderData!.statusPesanan)
-        : widget.status;
+
+    final rawFromData = widget.orderData?.statusPesanan;
+    if (rawFromData != null && rawFromData.trim().isNotEmpty) {
+      final formattedFromData = _formatStatusPesanan(rawFromData);
+      if (rawFromData.toLowerCase().trim() == 'menunggu_konfirmasi' &&
+          widget.status.trim().isNotEmpty &&
+          widget.status != 'Sedang Diproses' &&
+          widget.status != 'Menunggu Konfirmasi') {
+        _displayStatusPesanan = _formatStatusPesanan(widget.status);
+      } else {
+        _displayStatusPesanan = formattedFromData;
+      }
+    } else {
+      _displayStatusPesanan = _formatStatusPesanan(widget.status);
+    }
+
     _statusPembayaran =
         widget.orderData?.statusPembayaran ?? 'lunas';
     _snapToken = widget.orderData?.snapToken;
     _redirectUrl = widget.orderData?.redirectUrl;
+    _metodePengambilan = widget.orderData?.pickupMethod ?? 'antar';
+    _paymentMethod = widget.orderData?.paymentMethod ?? 'Midtrans Snap';
+    _createdAt = widget.orderData?.createdAt;
+    _updatedAt = widget.orderData?.updatedAt;
+    _progressStep = widget.orderData?.progressStep;
+    _hasPrescription =
+        (widget.orderData?.prescriptionNumber ?? '').trim().isNotEmpty;
 
     if (widget.orderData?.recipientName != null &&
         widget.orderData!.recipientName.isNotEmpty &&
@@ -201,17 +251,11 @@ class _LacakObatScreenState extends State<LacakObatScreen> {
       );
     }
 
-    // 3. Tentukan progress awal berdasarkan status pesanan
-    final s = _displayStatusPesanan.toLowerCase();
-    if (s.contains('selesai') || s.contains('terima')) {
-      _routeProgress = 1.0;
-    } else if (s.contains('kirim') || s.contains('antar')) {
-      _routeProgress = 0.62;
-    } else if (s.contains('proses') || s.contains('racik') || s.contains('kemas')) {
-      _routeProgress = 0.35;
-    } else {
-      _routeProgress = 0.12;
-    }
+    // 3. Tentukan progress awal berdasarkan status pesanan riil
+    _routeProgress = _progressForStatus(
+      _displayStatusPesanan,
+      progressStep: _progressStep,
+    );
 
     // 4. Bangun rute jalan Jember & posisi kurir
     _routePoints = JemberLocationService.instance.buildJemberArterialRoadPoints(
@@ -222,8 +266,10 @@ class _LacakObatScreenState extends State<LacakObatScreen> {
     );
     _recalculateCourierTelemetry(_routeProgress);
 
-    // 5. Jika online, perhalus rute dengan OSRM road geometry
-    if (!Platform.environment.containsKey('FLUTTER_TEST')) {
+    // 5. Jika online & pesanan masih berjalan, perhalus rute dengan OSRM road geometry
+    if (!Platform.environment.containsKey('FLUTTER_TEST') &&
+        !_isOrderCompleted &&
+        !_isOrderCancelled) {
       JemberLocationService.instance
           .buildRoadRoute(
         startLat: _apotekCoord.latitude,
@@ -242,7 +288,7 @@ class _LacakObatScreenState extends State<LacakObatScreen> {
   }
 
   void _recalculateCourierTelemetry(double progress) {
-    final p = progress.clamp(0.0, 1.0);
+    final p = _isOrderCompleted ? 1.0 : progress.clamp(0.0, 1.0);
     _routeProgress = p;
     _totalDistanceKm = JemberLocationService.calculateDistanceKm(
       _apotekCoord.latitude,
@@ -251,6 +297,17 @@ class _LacakObatScreenState extends State<LacakObatScreen> {
       _patientCoord.longitude,
     );
     if (_totalDistanceKm < 0.3) _totalDistanceKm = 1.4;
+
+    if (_isOrderCompleted || p >= 0.99) {
+      _routeProgress = 1.0;
+      _courierCoord = _patientCoord;
+      _currentStreet = _recipientAddress.isNotEmpty
+          ? _recipientAddress
+          : _patientCoord.address;
+      _remainingKm = 0.0;
+      _etaMinutes = 0;
+      return;
+    }
 
     _courierCoord = JemberLocationService.instance.interpolateCourierOnRoute(
       _routePoints,
@@ -267,10 +324,11 @@ class _LacakObatScreenState extends State<LacakObatScreen> {
   }
 
   Future<void> _pullLiveTrackingFromFirebase() async {
+    if (_isOrderCompleted || _isOrderCancelled) return;
     final trackKey = _pesananUuid ?? _displayOrderNo;
     final raw = await JemberLocationService.instance
         .fetchCourierTrackingFromFirebase(trackKey);
-    if (raw != null && mounted && !_isSimulatingLive) {
+    if (raw != null && mounted && !_isSimulatingLive && !_isOrderCompleted) {
       final p = double.tryParse((raw['progress_ratio'] ?? '').toString());
       final cLat = double.tryParse((raw['courier_lat'] ?? '').toString());
       final cLng = double.tryParse((raw['courier_lng'] ?? '').toString());
@@ -279,7 +337,20 @@ class _LacakObatScreenState extends State<LacakObatScreen> {
       final eta = int.tryParse((raw['eta_minutes'] ?? '').toString());
       final stage = (raw['status_pesanan'] ?? '').toString().toLowerCase();
 
+      // Jangan biarkan data Firebase lama menurunkan progress status pesanan saat ini
+      if (p != null && p < _routeProgress && !stage.contains('selesai')) {
+        return;
+      }
+
       setState(() {
+        if (stage.contains('selesai')) {
+          _displayStatusPesanan = 'Selesai Diterima';
+          _recalculateCourierTelemetry(1.0);
+          return;
+        }
+        if (stage.contains('kirim')) {
+          _displayStatusPesanan = 'Dalam Pengiriman';
+        }
         if (p != null) {
           _recalculateCourierTelemetry(p);
         }
@@ -296,11 +367,6 @@ class _LacakObatScreenState extends State<LacakObatScreen> {
         }
         if (remKm != null) _remainingKm = remKm;
         if (eta != null) _etaMinutes = eta;
-        if (stage.contains('kirim')) {
-          _displayStatusPesanan = 'Dalam Pengiriman';
-        } else if (stage.contains('selesai')) {
-          _displayStatusPesanan = 'Pesanan Selesai';
-        }
       });
     }
   }
@@ -340,7 +406,7 @@ class _LacakObatScreenState extends State<LacakObatScreen> {
         timer.cancel();
         setState(() {
           _isSimulatingLive = false;
-          _displayStatusPesanan = 'Pesanan Selesai';
+          _displayStatusPesanan = 'Selesai Diterima';
           _recalculateCourierTelemetry(1.0);
         });
         _broadcastCurrentTrackingToFirebase('selesai');
@@ -412,12 +478,14 @@ class _LacakObatScreenState extends State<LacakObatScreen> {
           if (_recipientName == 'Pasien' && user.nama.isNotEmpty) {
             _recipientName = user.nama;
           }
-          if (user.noHp != null && user.noHp!.isNotEmpty) {
+          if (user.noHp != null &&
+              user.noHp!.isNotEmpty &&
+              (widget.orderData?.recipientPhone.trim().isEmpty ?? true)) {
             _recipientPhone = user.noHp!;
           }
           if (user.alamat != null &&
               user.alamat!.isNotEmpty &&
-              widget.orderData?.recipientAddress == null) {
+              (widget.orderData?.recipientAddress.trim().isEmpty ?? true)) {
             _recipientAddress = user.alamat!;
             _patientCoord = JemberLocationService.instance
                 .resolveAddressToJemberCoordinate(_recipientAddress);
@@ -436,12 +504,18 @@ class _LacakObatScreenState extends State<LacakObatScreen> {
 
   String _formatStatusPesanan(String raw) {
     final s = raw.toLowerCase().trim();
-    if (s == 'menunggu_konfirmasi') return 'Menunggu Konfirmasi';
-    if (s == 'diproses') return 'Sedang Diproses';
-    if (s == 'dikirim') return 'Dalam Pengiriman';
-    if (s == 'selesai') return 'Pesanan Selesai';
+    if (s == 'menunggu_konfirmasi' || s == 'menunggu konfirmasi') {
+      return 'Menunggu Konfirmasi';
+    }
+    if (s == 'diproses' || s == 'sedang diproses') return 'Sedang Diproses';
+    if (s == 'dikirim' || s == 'dalam pengiriman' || s == 'sedang dikirim') {
+      return 'Dalam Pengiriman';
+    }
+    if (s == 'selesai' || s == 'selesai diterima' || s == 'pesanan selesai') {
+      return 'Selesai Diterima';
+    }
     if (s == 'dibatalkan') return 'Dibatalkan';
-    return widget.status;
+    return raw.trim().isNotEmpty ? raw.trim() : widget.status;
   }
 
   Future<void> _syncPaymentAndTrackingStatus({bool silent = false}) async {
@@ -453,76 +527,168 @@ class _LacakObatScreenState extends State<LacakObatScreen> {
     }
 
     try {
-      final statusRes = await PasienApiService().cekStatusPembayaranObat(id);
-      if (!mounted) return;
-      if (statusRes.success && statusRes.data != null) {
-        final d = statusRes.data!;
-        final isPaid = MidtransPaymentWebViewPage.isStatusLunas(d);
-        if (isPaid) {
-          await SupabaseAdminService.instance.completePasienObatPaymentInSupabase(
-            idPesanan: id,
-            noPesanan: d['no_pesanan']?.toString() ?? _displayOrderNo,
-            noResep: widget.orderData?.prescriptionNumber,
-            patientName: widget.userName,
-          );
-        }
-        setState(() {
-          _statusPembayaran = isPaid
-              ? 'lunas'
-              : (d['status_pembayaran']?.toString() ?? _statusPembayaran);
-          if (d['no_pesanan'] != null) {
-            _displayOrderNo = d['no_pesanan'].toString();
+      // 1. Cek status pembayaran Midtrans hanya jika belum lunas atau diminta manual
+      if (!silent || _statusPembayaran.toLowerCase() != 'lunas') {
+        final statusRes = await PasienApiService().cekStatusPembayaranObat(id);
+        if (!mounted) return;
+        if (statusRes.success && statusRes.data != null) {
+          final d = statusRes.data!;
+          final isPaid = MidtransPaymentWebViewPage.isStatusLunas(d);
+          if (isPaid && _statusPembayaran.toLowerCase() != 'lunas') {
+            await SupabaseAdminService.instance.completePasienObatPaymentInSupabase(
+              idPesanan: id,
+              noPesanan: d['no_pesanan']?.toString() ?? _displayOrderNo,
+              noResep: widget.orderData?.prescriptionNumber,
+              patientName: widget.userName,
+            );
+            if (!mounted) return;
           }
-          if (d['status_pesanan'] != null) {
-            _displayStatusPesanan =
-                _formatStatusPesanan(d['status_pesanan'].toString());
-          }
-          _snapToken = d['snap_token']?.toString() ?? _snapToken;
-          _redirectUrl = d['redirect_url']?.toString() ?? _redirectUrl;
-        });
+          setState(() {
+            _statusPembayaran = isPaid
+                ? 'lunas'
+                : (d['status_pembayaran']?.toString() ?? _statusPembayaran);
+            if (d['no_pesanan'] != null) {
+              _displayOrderNo = d['no_pesanan'].toString();
+            }
+            _snapToken = d['snap_token']?.toString() ?? _snapToken;
+            _redirectUrl = d['redirect_url']?.toString() ?? _redirectUrl;
+          });
 
-        if (!silent) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(
-                isPaid
-                    ? 'Pembayaran Pesanan $_displayOrderNo telah LUNAS!'
-                    : 'Status pembayaran masih ${_statusPembayaran.replaceAll('_', ' ')}.',
-                style: GoogleFonts.inter(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w600,
+          if (!silent) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  isPaid
+                      ? 'Pembayaran Pesanan $_displayOrderNo telah LUNAS!'
+                      : 'Status pembayaran masih ${_statusPembayaran.replaceAll('_', ' ')}.',
+                  style: GoogleFonts.inter(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
+                backgroundColor:
+                    isPaid ? _darkGreen : const Color(0xFFD97706),
               ),
-              backgroundColor:
-                  isPaid ? _darkGreen : const Color(0xFFD97706),
-            ),
-          );
+            );
+          }
         }
       }
 
+      // 2. Ambil data riil lengkap pesanan dari Supabase / API
       final detailRes = await PasienApiService().getDetailPesanan(id);
       if (detailRes.success && detailRes.data != null && mounted) {
         final det = detailRes.data!;
+        final apotekMap = det['apotek'] is Map ? det['apotek'] as Map : null;
+        final rawLatLng = (det['lokasi_lat_long_apotek'] ??
+                apotekMap?['lokasi_lat_long'])
+            ?.toString();
+        double? aptLat;
+        double? aptLng;
+        if (rawLatLng != null && rawLatLng.contains(',')) {
+          final parts = rawLatLng.split(',');
+          if (parts.length >= 2) {
+            aptLat = double.tryParse(parts[0].trim());
+            aptLng = double.tryParse(parts[1].trim());
+          }
+        }
+
         setState(() {
-          if (det['nama_penerima'] != null && det['nama_penerima'].toString().isNotEmpty) {
-            _recipientName = det['nama_penerima'].toString();
+          if (det['no_pesanan'] != null &&
+              det['no_pesanan'].toString().trim().isNotEmpty) {
+            _displayOrderNo = det['no_pesanan'].toString().trim();
           }
-          if (det['no_hp_penerima'] != null && det['no_hp_penerima'].toString().isNotEmpty) {
-            _recipientPhone = det['no_hp_penerima'].toString();
+          if (det['status_pembayaran'] != null &&
+              det['status_pembayaran'].toString().trim().isNotEmpty) {
+            _statusPembayaran = det['status_pembayaran'].toString().trim();
           }
-          if (det['alamat_pengiriman'] != null && det['alamat_pengiriman'].toString().isNotEmpty) {
-            _recipientAddress = det['alamat_pengiriman'].toString();
+          if (det['metode_pembayaran'] != null &&
+              det['metode_pembayaran'].toString().trim().isNotEmpty) {
+            _paymentMethod = det['metode_pembayaran']
+                .toString()
+                .replaceAll('_', ' ')
+                .toUpperCase();
           }
-          if (det['nama_apotek'] != null && det['nama_apotek'].toString().isNotEmpty) {
-            _namaApotek = det['nama_apotek'].toString();
-          } else if (det['apotek'] is Map && det['apotek']['nama'] != null) {
-            _namaApotek = det['apotek']['nama'].toString();
+          if (det['metode_pengambilan'] != null &&
+              det['metode_pengambilan'].toString().trim().isNotEmpty) {
+            _metodePengambilan = det['metode_pengambilan'].toString().trim();
+          }
+          if (det['status_pesanan'] != null &&
+              det['status_pesanan'].toString().trim().isNotEmpty) {
+            _displayStatusPesanan =
+                _formatStatusPesanan(det['status_pesanan'].toString());
+          }
+          final parsedStep =
+              int.tryParse((det['progress_step'] ?? '').toString());
+          if (parsedStep != null) {
+            _progressStep = parsedStep;
+          }
+          if (det['created_at'] != null &&
+              det['created_at'].toString().trim().isNotEmpty) {
+            _createdAt = det['created_at'].toString().trim();
+          }
+          if (det['updated_at'] != null &&
+              det['updated_at'].toString().trim().isNotEmpty) {
+            _updatedAt = det['updated_at'].toString().trim();
+          }
+          if (det['id_resep'] != null ||
+              det['no_resep'] != null ||
+              det['tipe_pesanan']?.toString().toLowerCase() == 'resep') {
+            _hasPrescription = true;
+          }
+          if (det['nama_penerima'] != null &&
+              det['nama_penerima'].toString().trim().isNotEmpty) {
+            _recipientName = det['nama_penerima'].toString().trim();
+          }
+          if (det['no_hp_penerima'] != null &&
+              det['no_hp_penerima'].toString().trim().isNotEmpty) {
+            _recipientPhone = det['no_hp_penerima'].toString().trim();
+          }
+          if (det['alamat_pengiriman'] != null &&
+              det['alamat_pengiriman'].toString().trim().isNotEmpty) {
+            _recipientAddress = det['alamat_pengiriman'].toString().trim();
+            _patientCoord = JemberLocationService.instance
+                .resolveAddressToJemberCoordinate(_recipientAddress);
+          }
+          final aptName = (det['nama_apotek'] ??
+                  apotekMap?['nama_apotek'] ??
+                  apotekMap?['nama'])
+              ?.toString()
+              .trim();
+          if (aptName != null && aptName.isNotEmpty) {
+            _namaApotek = aptName;
+          }
+          final aptAddr =
+              (det['alamat_apotek'] ?? apotekMap?['alamat'])?.toString().trim();
+          if (aptAddr != null && aptAddr.isNotEmpty) {
+            _alamatApotek = aptAddr;
+          }
+          if (aptLat != null && aptLng != null) {
+            _apotekCoord = JemberCoordinate(
+              latitude: aptLat,
+              longitude: aptLng,
+              address: _alamatApotek,
+              areaName: _namaApotek,
+            );
           }
           if (det['items'] is List && (det['items'] as List).isNotEmpty) {
             _orderItems = List<Map<String, dynamic>>.from(
-              (det['items'] as List).map((e) => Map<String, dynamic>.from(e as Map)),
+              (det['items'] as List)
+                  .map((e) => Map<String, dynamic>.from(e as Map)),
             );
           }
+
+          _routePoints =
+              JemberLocationService.instance.buildJemberArterialRoadPoints(
+            startLat: _apotekCoord.latitude,
+            startLng: _apotekCoord.longitude,
+            endLat: _patientCoord.latitude,
+            endLng: _patientCoord.longitude,
+          );
+          final targetProgress = _progressForStatus(
+            _displayStatusPesanan,
+            progressStep: _progressStep,
+          );
+          _recalculateCourierTelemetry(targetProgress);
         });
       }
     } catch (e) {
@@ -750,13 +916,17 @@ class _LacakObatScreenState extends State<LacakObatScreen> {
       ),
       GiatMapMarker(
         id: 'kurir_giat',
-        title: 'Kurir: $_courierName ($_courierPlate)',
-        subtitle: 'Melintasi $_currentStreet',
+        title: _isOrderCompleted
+            ? 'Tiba di Tujuan: $_courierName'
+            : 'Kurir: $_courierName ($_courierPlate)',
+        subtitle: _isOrderCompleted
+            ? 'Pesanan telah diterima di $_recipientAddress'
+            : 'Melintasi $_currentStreet',
         latitude: _courierCoord.latitude,
         longitude: _courierCoord.longitude,
         type: GiatMapMarkerType.kurir,
         isSelected: true,
-        isPulsing: true,
+        isPulsing: !_isOrderCompleted && !_isOrderCancelled,
       ),
     ];
 
@@ -783,9 +953,15 @@ class _LacakObatScreenState extends State<LacakObatScreen> {
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                 decoration: BoxDecoration(
-                  color: const Color(0xFFDCFCE7),
+                  color: _isOrderCancelled
+                      ? const Color(0xFFFEE2E2)
+                      : const Color(0xFFDCFCE7),
                   borderRadius: BorderRadius.circular(20),
-                  border: Border.all(color: const Color(0xFF86EFAC)),
+                  border: Border.all(
+                    color: _isOrderCancelled
+                        ? const Color(0xFFFCA5A5)
+                        : const Color(0xFF86EFAC),
+                  ),
                 ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
@@ -793,18 +969,26 @@ class _LacakObatScreenState extends State<LacakObatScreen> {
                     Container(
                       width: 8,
                       height: 8,
-                      decoration: const BoxDecoration(
-                        color: Color(0xFF16A34A),
+                      decoration: BoxDecoration(
+                        color: _isOrderCancelled
+                            ? const Color(0xFFDC2626)
+                            : const Color(0xFF16A34A),
                         shape: BoxShape.circle,
                       ),
                     ),
                     const SizedBox(width: 6),
                     Text(
-                      'LIVE GPS TRACKING JEMBER',
+                      _isOrderCompleted
+                          ? 'PENGIRIMAN SELESAI'
+                          : (_isOrderCancelled
+                              ? 'PESANAN DIBATALKAN'
+                              : 'LIVE GPS TRACKING JEMBER'),
                       style: GoogleFonts.inter(
                         fontSize: 10.5,
                         fontWeight: FontWeight.w800,
-                        color: _darkGreen,
+                        color: _isOrderCancelled
+                            ? const Color(0xFFDC2626)
+                            : _darkGreen,
                         letterSpacing: 0.3,
                       ),
                     ),
@@ -831,10 +1015,15 @@ class _LacakObatScreenState extends State<LacakObatScreen> {
             markers: markers,
             routePoints: _routePoints,
             routeProgress: _routeProgress,
-            topBadgeText: 'Peta Live Kurir Obat • Kota Jember',
-            bottomBannerTitle: 'Posisi Kurir: $_currentStreet',
-            bottomBannerSubtitle:
-                'Dari $_namaApotek → $_recipientAddress ($_remainingKm km lagi • ~$_etaMinutes mnt)',
+            topBadgeText: _isOrderCompleted
+                ? 'Rute Pengiriman Selesai • Kota Jember'
+                : 'Peta Live Kurir Obat • Kota Jember',
+            bottomBannerTitle: _isOrderCompleted
+                ? 'Paket Obat Telah Tiba di Tujuan'
+                : 'Posisi Kurir: $_currentStreet',
+            bottomBannerSubtitle: _isOrderCompleted
+                ? 'Dari $_namaApotek → $_recipientAddress (Selesai • 100%)'
+                : 'Dari $_namaApotek → $_recipientAddress ($_remainingKm km lagi • ~$_etaMinutes mnt)',
             onRequestGps: _activateRealPatientGpsOnTrack,
           ),
         ],
@@ -873,8 +1062,10 @@ class _LacakObatScreenState extends State<LacakObatScreen> {
                   color: const Color(0xFFECFDF5),
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: const Icon(
-                  Icons.delivery_dining_rounded,
+                child: Icon(
+                  _isOrderCompleted
+                      ? Icons.check_circle_rounded
+                      : Icons.delivery_dining_rounded,
                   color: _darkGreen,
                   size: 24,
                 ),
@@ -885,7 +1076,9 @@ class _LacakObatScreenState extends State<LacakObatScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Posisi Paket Obat Saat Ini (Real-Time)',
+                      _isOrderCompleted
+                          ? 'Status Paket Obat (Selesai)'
+                          : 'Posisi Paket Obat Saat Ini (Real-Time)',
                       style: GoogleFonts.inter(
                         fontSize: 11.5,
                         fontWeight: FontWeight.w600,
@@ -893,7 +1086,9 @@ class _LacakObatScreenState extends State<LacakObatScreen> {
                       ),
                     ),
                     Text(
-                      _currentStreet,
+                      _isOrderCompleted
+                          ? 'Telah tiba di $_recipientAddress'
+                          : _currentStreet,
                       style: GoogleFonts.inter(
                         fontSize: 13.5,
                         fontWeight: FontWeight.w800,
@@ -925,13 +1120,15 @@ class _LacakObatScreenState extends State<LacakObatScreen> {
                 Container(width: 1, height: 28, color: const Color(0xFFE2E8F0)),
                 _buildTelemetryMetric(
                   label: 'Sisa Jarak',
-                  value: '$_remainingKm km lagi',
+                  value: _isOrderCompleted ? '0.0 km' : '$_remainingKm km lagi',
                   icon: Icons.social_distance_rounded,
                 ),
                 Container(width: 1, height: 28, color: const Color(0xFFE2E8F0)),
                 _buildTelemetryMetric(
-                  label: 'Estimasi Tiba',
-                  value: _etaMinutes == 0 ? 'Tiba di Tujuan' : '~$_etaMinutes menit',
+                  label: _isOrderCompleted ? 'Status Tiba' : 'Estimasi Tiba',
+                  value: _isOrderCompleted || _etaMinutes == 0
+                      ? 'Tiba di Tujuan'
+                      : '~$_etaMinutes menit',
                   icon: Icons.timer_outlined,
                 ),
               ],
@@ -979,62 +1176,100 @@ class _LacakObatScreenState extends State<LacakObatScreen> {
             ],
           ),
           const SizedBox(height: 12),
-          // Tombol Interaktif: Simulasi Live Pergerakan Kurir & Perbarui GPS Pasien
-          Row(
-            children: [
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: _isActivatingGps ? null : _activateRealPatientGpsOnTrack,
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: _darkGreen,
-                    side: const BorderSide(color: _darkGreen, width: 1.2),
-                    padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
+          if (_isOrderCompleted)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF0FDF4),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: const Color(0xFF86EFAC)),
+              ),
+              child: Row(
+                children: [
+                  const Icon(
+                    Icons.verified_rounded,
+                    color: Color(0xFF16A34A),
+                    size: 18,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      _updatedAt != null && _updatedAt!.isNotEmpty
+                          ? 'Pesanan selesai diterima oleh $_recipientName pada ${TimeUtils.formatDateTimeWithZone(_updatedAt, useIndonesianMonth: true)}.'
+                          : 'Pesanan telah selesai diterima oleh $_recipientName di alamat tujuan.',
+                      style: GoogleFonts.inter(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: const Color(0xFF166534),
+                      ),
                     ),
                   ),
-                  icon: const Icon(Icons.my_location_rounded, size: 15),
-                  label: Text(
-                    'Hidupkan GPS Saya',
-                    style: GoogleFonts.inter(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w700,
+                ],
+              ),
+            )
+          else if (!_isOrderCancelled)
+            // Tombol Interaktif: Simulasi Live Pergerakan Kurir & Perbarui GPS Pasien
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed:
+                        _isActivatingGps ? null : _activateRealPatientGpsOnTrack,
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: _darkGreen,
+                      side: const BorderSide(color: _darkGreen, width: 1.2),
+                      padding: const EdgeInsets.symmetric(
+                          vertical: 10, horizontal: 8),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    icon: const Icon(Icons.my_location_rounded, size: 15),
+                    label: Text(
+                      'Hidupkan GPS Saya',
+                      style: GoogleFonts.inter(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
                   ),
                 ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: ElevatedButton.icon(
-                  onPressed: _toggleLiveCourierSimulation,
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: _isSimulatingLive
-                        ? const Color(0xFFDC2626)
-                        : _darkGreen,
-                    foregroundColor: Colors.white,
-                    elevation: 0,
-                    padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: ElevatedButton.icon(
+                    onPressed: _toggleLiveCourierSimulation,
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: _isSimulatingLive
+                          ? const Color(0xFFDC2626)
+                          : _darkGreen,
+                      foregroundColor: Colors.white,
+                      elevation: 0,
+                      padding: const EdgeInsets.symmetric(
+                          vertical: 10, horizontal: 8),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
                     ),
-                  ),
-                  icon: Icon(
-                    _isSimulatingLive
-                        ? Icons.pause_circle_outline_rounded
-                        : Icons.play_circle_outline_rounded,
-                    size: 16,
-                  ),
-                  label: Text(
-                    _isSimulatingLive ? 'Hentikan Live' : 'Pantau Live Kurir',
-                    style: GoogleFonts.inter(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w700,
+                    icon: Icon(
+                      _isSimulatingLive
+                          ? Icons.pause_circle_outline_rounded
+                          : Icons.play_circle_outline_rounded,
+                      size: 16,
+                    ),
+                    label: Text(
+                      _isSimulatingLive
+                          ? 'Hentikan Live'
+                          : 'Pantau Live Kurir',
+                      style: GoogleFonts.inter(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
                   ),
                 ),
-              ),
-            ],
-          ),
+              ],
+            ),
         ],
       ),
     );
@@ -1130,6 +1365,43 @@ class _LacakObatScreenState extends State<LacakObatScreen> {
   Widget _buildHeaderStatusCard() {
     final isWaitingPayment =
         _statusPembayaran.toLowerCase() == 'menunggu_pembayaran';
+    final statusLower = _displayStatusPesanan.toLowerCase();
+    final Color statusBadgeColor;
+    if (isWaitingPayment) {
+      statusBadgeColor = const Color(0xFFD97706);
+    } else if (_isOrderCompleted) {
+      statusBadgeColor = const Color(0xFF16A34A);
+    } else if (_isOrderCancelled) {
+      statusBadgeColor = const Color(0xFFDC2626);
+    } else if (statusLower.contains('kirim') || statusLower.contains('antar')) {
+      statusBadgeColor = const Color(0xFF0284C7);
+    } else {
+      statusBadgeColor = _amberStatus;
+    }
+
+    final String arrivalLabel;
+    final String arrivalValue;
+    if (_isOrderCompleted) {
+      arrivalLabel = 'Diterima pada: ';
+      arrivalValue = _updatedAt != null && _updatedAt!.isNotEmpty
+          ? TimeUtils.formatDateTimeWithZone(_updatedAt,
+              useIndonesianMonth: true)
+          : (_createdAt != null && _createdAt!.isNotEmpty
+              ? TimeUtils.formatDateTimeWithZone(_createdAt,
+                  useIndonesianMonth: true)
+              : 'Pesanan telah tiba di tujuan');
+    } else if (_isOrderCancelled) {
+      arrivalLabel = 'Status pesanan: ';
+      arrivalValue = 'Dibatalkan';
+    } else if (_isSelfPickup) {
+      arrivalLabel = 'Pengambilan: ';
+      arrivalValue = 'Ambil di $_namaApotek';
+    } else {
+      arrivalLabel = 'Estimasi tiba: ';
+      arrivalValue = _etaMinutes > 0
+          ? 'Sekitar $_etaMinutes menit (${TimeUtils.formatTimeWithZone(DateTime.now().add(Duration(minutes: _etaMinutes)))})'
+          : (widget.orderData?.estimatedArrival ?? widget.estimasiTiba);
+    }
 
     return Container(
       width: double.infinity,
@@ -1204,13 +1476,11 @@ class _LacakObatScreenState extends State<LacakObatScreen> {
                 padding:
                     const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
                 decoration: BoxDecoration(
-                  color: isWaitingPayment
-                      ? const Color(0xFFD97706)
-                      : _amberStatus,
+                  color: statusBadgeColor,
                   borderRadius: BorderRadius.circular(20),
                   boxShadow: [
                     BoxShadow(
-                      color: _amberStatus.withValues(alpha: 0.3),
+                      color: statusBadgeColor.withValues(alpha: 0.3),
                       blurRadius: 6,
                       offset: const Offset(0, 2),
                     ),
@@ -1239,7 +1509,7 @@ class _LacakObatScreenState extends State<LacakObatScreen> {
               Expanded(
                 child: RichText(
                   text: TextSpan(
-                    text: 'Estimasi tiba: ',
+                    text: arrivalLabel,
                     style: GoogleFonts.inter(
                       fontSize: 12.5,
                       fontWeight: FontWeight.w500,
@@ -1247,8 +1517,7 @@ class _LacakObatScreenState extends State<LacakObatScreen> {
                     ),
                     children: [
                       TextSpan(
-                        text: widget.orderData?.estimatedArrival ??
-                            widget.estimasiTiba,
+                        text: arrivalValue,
                         style: GoogleFonts.inter(
                           fontSize: 12.5,
                           fontWeight: FontWeight.w800,
@@ -1378,7 +1647,7 @@ class _LacakObatScreenState extends State<LacakObatScreen> {
                 ),
                 const SizedBox(width: 6),
                 Text(
-                  'Status Pembayaran: LUNAS (Midtrans)',
+                  'Status Pembayaran: LUNAS (${_paymentMethod.isNotEmpty ? _paymentMethod : 'Midtrans'})',
                   style: GoogleFonts.inter(
                     fontSize: 12,
                     fontWeight: FontWeight.w700,
@@ -1406,6 +1675,12 @@ class _LacakObatScreenState extends State<LacakObatScreen> {
 
     final apotekName = _namaApotek.isNotEmpty ? _namaApotek : 'Apotek Mitra GIAT';
     final targetAddress = _recipientAddress.isNotEmpty ? _recipientAddress : 'alamat tujuan pengiriman';
+    final createdTimeStr = (_createdAt != null && _createdAt!.isNotEmpty)
+        ? TimeUtils.formatDateTimeWithZone(_createdAt, useIndonesianMonth: true)
+        : 'Terverifikasi Sistem';
+    final completedTimeStr = (_updatedAt != null && _updatedAt!.isNotEmpty)
+        ? TimeUtils.formatDateTimeWithZone(_updatedAt, useIndonesianMonth: true)
+        : 'Telah Diterima';
 
     return Container(
       width: double.infinity,
@@ -1435,23 +1710,30 @@ class _LacakObatScreenState extends State<LacakObatScreen> {
           ),
           const SizedBox(height: 16),
 
-          // Step 1: Resep Diterima
+          // Step 1: Pesanan Diterima
           _buildTrackingStep(
             title: 'Pesanan Diterima & Terverifikasi Digital',
-            time: 'Terverifikasi Sistem',
+            time: createdTimeStr,
             desc: 'Pesanan obat diverifikasi oleh sistem GIAT Smart Pharmacy.',
             isCompleted: true,
-            isCurrent: isMenunggu,
+            isCurrent: false,
           ),
 
-          // Step 2: Telaah Resep Apoteker
+          // Step 2: Konfirmasi / Telaah Apoteker
           _buildTrackingStep(
-            title: isMenunggu
-                ? 'Menunggu Telaah Resep oleh Apoteker'
-                : 'Telaah Resep oleh Apoteker Selesai',
+            title: _hasPrescription
+                ? (isMenunggu
+                    ? 'Menunggu Telaah Resep oleh Apoteker'
+                    : 'Telaah Resep oleh Apoteker Selesai')
+                : (isMenunggu
+                    ? 'Menunggu Konfirmasi Apotek'
+                    : 'Pesanan Dikonfirmasi Apotek'),
             time: isMenunggu ? 'Dalam Antrean' : 'Telah Divalidasi',
-            desc: 'Apoteker mitra memvalidasi keamanan dosis dan interaksi obat.',
+            desc: _hasPrescription
+                ? 'Apoteker mitra memvalidasi keamanan dosis dan interaksi obat.'
+                : 'Apoteker $apotekName memvalidasi ketersediaan stok obat.',
             isCompleted: !isMenunggu && !isBatal,
+            isCurrent: isMenunggu,
           ),
 
           // Step 3: Pengemasan Kedap Suhu
@@ -1467,23 +1749,37 @@ class _LacakObatScreenState extends State<LacakObatScreen> {
             isCurrent: isDiproses,
           ),
 
-          // Step 4: Penjemputan Kurir
+          // Step 4: Penjemputan Kurir / Siap Diambil
           _buildTrackingStep(
-            title: (isDikirim || isSelesai)
-                ? 'Kurir Telah Mengambil Paket Obat'
-                : 'Kurir GIAT Mengambil Paket Obat',
-            time: (isDikirim || isSelesai) ? 'Paket Dibawa Kurir' : 'Estimasi Pengambilan',
-            desc: 'Driver spesialis logistik medis GIAT ditugaskan menuju apotek.',
+            title: _isSelfPickup
+                ? ((isDikirim || isSelesai)
+                    ? 'Paket Obat Siap Diambil di Apotek'
+                    : 'Persiapan Pengambilan di Apotek')
+                : ((isDikirim || isSelesai)
+                    ? 'Kurir Telah Mengambil Paket Obat'
+                    : 'Kurir GIAT Mengambil Paket Obat'),
+            time: _isSelfPickup
+                ? ((isDikirim || isSelesai) ? 'Siap di Counter Apotek' : 'Estimasi')
+                : ((isDikirim || isSelesai) ? 'Paket Dibawa Kurir' : 'Estimasi Pengambilan'),
+            desc: _isSelfPickup
+                ? 'Paket obat disiapkan di counter pengambilan $apotekName.'
+                : 'Driver spesialis logistik medis GIAT ditugaskan menuju apotek.',
             isCompleted: isDikirim || isSelesai,
           ),
 
           // Step 5: Dalam Perjalanan
           _buildTrackingStep(
-            title: isDikirim
-                ? 'Kurir Sedang Menuju Alamat Tujuan'
-                : (isSelesai ? 'Kurir Telah Tiba di Lokasi Tujuan' : 'Pengantaran Menuju Alamat'),
-            time: isDikirim ? 'Dalam Perjalanan' : (isSelesai ? 'Tiba di Lokasi' : 'Estimasi'),
-            desc: 'Paket dalam perjalanan ke $targetAddress.',
+            title: _isSelfPickup
+                ? (isSelesai ? 'Paket Obat Diambil Pasien' : 'Menunggu Pengambilan Pasien')
+                : (isDikirim
+                    ? 'Kurir Sedang Menuju Alamat Tujuan'
+                    : (isSelesai ? 'Kurir Telah Tiba di Lokasi Tujuan' : 'Pengantaran Menuju Alamat')),
+            time: isDikirim
+                ? 'Dalam Perjalanan'
+                : (isSelesai ? 'Tiba di Lokasi' : 'Estimasi'),
+            desc: _isSelfPickup
+                ? 'Pasien mengambil paket obat langsung di $apotekName.'
+                : 'Paket dalam perjalanan ke $targetAddress.',
             isCompleted: isDikirim || isSelesai,
             isCurrent: isDikirim,
           ),
@@ -1491,10 +1787,10 @@ class _LacakObatScreenState extends State<LacakObatScreen> {
           // Step 6: Selesai
           _buildTrackingStep(
             title: isSelesai ? 'Pesanan Selesai Diterima' : 'Pesanan Selesai Diterima Pasien',
-            time: isSelesai ? 'Telah Diterima' : 'Konfirmasi Penerima',
-            desc: 'Tanda tangan konfirmasi dan verifikasi fisik obat oleh pasien.',
+            time: isSelesai ? completedTimeStr : 'Menunggu Konfirmasi Penerima',
+            desc: 'Konfirmasi penerimaan dan verifikasi fisik obat oleh pasien.',
             isCompleted: isSelesai,
-            isCurrent: isSelesai,
+            isCurrent: false,
             isLast: true,
           ),
         ],
@@ -1658,6 +1954,13 @@ class _LacakObatScreenState extends State<LacakObatScreen> {
                       _namaApotek,
                       style: GoogleFonts.inter(fontSize: 13.5, fontWeight: FontWeight.w700, color: const Color(0xFF0F172A)),
                     ),
+                    if (_alamatApotek.isNotEmpty)
+                      Text(
+                        _alamatApotek,
+                        style: GoogleFonts.inter(fontSize: 11.5, color: const Color(0xFF64748B)),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                   ],
                 ),
               ),
@@ -1675,7 +1978,11 @@ class _LacakObatScreenState extends State<LacakObatScreen> {
                   color: const Color(0xFFEFF6FF),
                   borderRadius: BorderRadius.circular(10),
                 ),
-                child: const Icon(Icons.moped_outlined, color: Color(0xFF2563EB), size: 20),
+                child: Icon(
+                  _isSelfPickup ? Icons.directions_walk_rounded : Icons.moped_outlined,
+                  color: const Color(0xFF2563EB),
+                  size: 20,
+                ),
               ),
               const SizedBox(width: 12),
               Expanded(
@@ -1683,14 +1990,16 @@ class _LacakObatScreenState extends State<LacakObatScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Kurir GIAT Express',
+                      _isSelfPickup ? 'Metode Pengambilan' : 'Kurir GIAT Express',
                       style: GoogleFonts.inter(fontSize: 11.5, color: const Color(0xFF64748B)),
                     ),
                     Text(
-                      (_displayStatusPesanan.toLowerCase().contains('kirim') ||
-                              _displayStatusPesanan.toLowerCase().contains('selesai'))
-                          ? 'Rahmat Setiawan (L-4921-ZA)'
-                          : 'Menunggu Penugasan Kurir',
+                      _isSelfPickup
+                          ? 'Ambil Sendiri di $_namaApotek'
+                          : ((_displayStatusPesanan.toLowerCase().contains('kirim') ||
+                                  _isOrderCompleted)
+                              ? '$_courierName ($_courierPlate)'
+                              : 'Menunggu Penugasan Kurir'),
                       style: GoogleFonts.inter(fontSize: 13.5, fontWeight: FontWeight.w700, color: const Color(0xFF0F172A)),
                     ),
                   ],
@@ -1823,7 +2132,7 @@ class _LacakObatScreenState extends State<LacakObatScreen> {
                 (_orderItems[i]['nama_obat'] ?? _orderItems[i]['nama'] ?? 'Obat').toString(),
                 (_orderItems[i]['aturan_pakai'] ??
                     _orderItems[i]['dosage'] ??
-                    '${_orderItems[i]['jumlah'] ?? 1} unit')
+                    '${_orderItems[i]['jumlah'] ?? 1} ${_orderItems[i]['satuan_kemasan'] ?? 'unit'}${_orderItems[i]['bentuk_sediaan'] != null ? ' • ${_orderItems[i]['bentuk_sediaan']}' : ''}')
                     .toString(),
                 _orderItems[i]['harga_formatted']?.toString() ??
                     _formatCurrency((double.tryParse((_orderItems[i]['subtotal'] ?? _orderItems[i]['harga_satuan'] ?? 50000).toString()) ?? 50000).toInt()),

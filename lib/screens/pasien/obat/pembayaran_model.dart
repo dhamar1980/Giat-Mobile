@@ -30,6 +30,9 @@ class OrderCheckoutData {
   final double? patientLat;
   final double? patientLng;
   final double? distanceKm;
+  final String? createdAt;
+  final String? updatedAt;
+  final int? progressStep;
 
   const OrderCheckoutData({
     this.idPesanan,
@@ -59,6 +62,9 @@ class OrderCheckoutData {
     this.patientLat,
     this.patientLng,
     this.distanceKm,
+    this.createdAt,
+    this.updatedAt,
+    this.progressStep,
   });
 
   OrderCheckoutData copyWith({
@@ -89,6 +95,9 @@ class OrderCheckoutData {
     double? patientLat,
     double? patientLng,
     double? distanceKm,
+    String? createdAt,
+    String? updatedAt,
+    int? progressStep,
   }) {
     return OrderCheckoutData(
       idPesanan: idPesanan ?? this.idPesanan,
@@ -118,6 +127,9 @@ class OrderCheckoutData {
       patientLat: patientLat ?? this.patientLat,
       patientLng: patientLng ?? this.patientLng,
       distanceKm: distanceKm ?? this.distanceKm,
+      createdAt: createdAt ?? this.createdAt,
+      updatedAt: updatedAt ?? this.updatedAt,
+      progressStep: progressStep ?? this.progressStep,
     );
   }
 }

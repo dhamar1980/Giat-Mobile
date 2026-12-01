@@ -2339,9 +2339,13 @@ class SupabaseAdminService {
           p.redirect_url,
           COALESCE(a.nama_apotek, 'Apotek Kimia Farma Jember') AS nama_apotek,
           a.alamat AS alamat_apotek,
-          a.lokasi_lat_long AS lokasi_lat_long_apotek
+          a.lokasi_lat_long AS lokasi_lat_long_apotek,
+          r.no_resep,
+          COALESCE(d.nama, '') AS nama_dokter
         FROM pesanan_obat p
         LEFT JOIN apotek a ON TRIM(a.id_apotek) = TRIM(p.id_apotek)
+        LEFT JOIN resep r ON TRIM(r.id) = TRIM(p.id_resep)
+        LEFT JOIN dokter d ON TRIM(d.id_dokter) = TRIM(r.id_dokter)
         WHERE TRIM(p.id_pasien) = @id
         ORDER BY p.created_at DESC
         ''',
@@ -2356,16 +2360,19 @@ class SupabaseAdminService {
           final itemRows = await _exec(
             '''
             SELECT 
-              TRIM(id) AS id,
-              TRIM(id_pesanan) AS id_pesanan,
-              TRIM(id_obat) AS id_obat,
-              nama_obat,
-              jumlah,
-              harga_satuan,
-              subtotal
-            FROM pesanan_obat_items
-            WHERE TRIM(id_pesanan) = @pId
-            ORDER BY created_at ASC
+              TRIM(poi.id) AS id,
+              TRIM(poi.id_pesanan) AS id_pesanan,
+              TRIM(poi.id_obat) AS id_obat,
+              poi.nama_obat,
+              poi.jumlah,
+              poi.harga_satuan,
+              poi.subtotal,
+              COALESCE(o.bentuk_sediaan, 'Tablet') AS bentuk_sediaan,
+              COALESCE(o.satuan_kemasan, 'Strip / Box') AS satuan_kemasan
+            FROM pesanan_obat_items poi
+            LEFT JOIN obat o ON TRIM(o.id_obat) = TRIM(poi.id_obat)
+            WHERE TRIM(poi.id_pesanan) = @pId
+            ORDER BY poi.created_at ASC
             ''',
             parameters: {'pId': pId},
           );
@@ -4775,7 +4782,7 @@ class SupabaseAdminService {
               status_pembayaran = 'lunas',
               waktu_bayar = COALESCE(waktu_bayar, NOW()),
               status_pesanan = CASE
-                WHEN LOWER(TRIM(status_pesanan)) IN ('diproses', 'selesai') THEN status_pesanan
+                WHEN LOWER(TRIM(status_pesanan)) IN ('diproses', 'dikirim', 'selesai', 'dibatalkan') THEN status_pesanan
                 ELSE 'menunggu_konfirmasi'
               END,
               progress_step = GREATEST(COALESCE(progress_step, 1), 1),

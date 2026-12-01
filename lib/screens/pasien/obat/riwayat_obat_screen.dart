@@ -36,6 +36,7 @@ class RiwayatPesananData {
   final String orderDate;
   final String orderTime;
   final String status;
+  final String rawStatusPesanan;
   final String statusPembayaran;
   final String? snapToken;
   final String? redirectUrl;
@@ -44,6 +45,17 @@ class RiwayatPesananData {
   final String? resepNumber;
   final String? doctorName;
   final String pharmacyName;
+  final String? pharmacyId;
+  final String? pharmacyAddress;
+  final String? pharmacyLatLong;
+  final String? recipientName;
+  final String? recipientPhone;
+  final String? recipientAddress;
+  final String? pickupMethod;
+  final String? createdAt;
+  final String? updatedAt;
+  final int? progressStep;
+  final List<Map<String, dynamic>>? rawItems;
   final List<RiwayatObatDetail> medicines;
   final int totalPrice;
   final String paymentMethod;
@@ -54,6 +66,7 @@ class RiwayatPesananData {
     required this.orderDate,
     required this.orderTime,
     required this.status,
+    this.rawStatusPesanan = 'menunggu_konfirmasi',
     this.statusPembayaran = 'lunas',
     this.snapToken,
     this.redirectUrl,
@@ -62,6 +75,17 @@ class RiwayatPesananData {
     this.resepNumber,
     this.doctorName,
     required this.pharmacyName,
+    this.pharmacyId,
+    this.pharmacyAddress,
+    this.pharmacyLatLong,
+    this.recipientName,
+    this.recipientPhone,
+    this.recipientAddress,
+    this.pickupMethod,
+    this.createdAt,
+    this.updatedAt,
+    this.progressStep,
+    this.rawItems,
     required this.medicines,
     required this.totalPrice,
     required this.paymentMethod,
@@ -147,9 +171,12 @@ class _RiwayatObatScreenState extends State<RiwayatObatScreen> {
 
             // Parse daftar item obat jika tersedia dari backend
             final List<RiwayatObatDetail> parsedMeds = [];
+            final List<Map<String, dynamic>> rawItems = [];
             if (item['items'] is List && (item['items'] as List).isNotEmpty) {
               for (final med in (item['items'] as List)) {
                 if (med is Map) {
+                  final medMap = Map<String, dynamic>.from(med);
+                  rawItems.add(medMap);
                   final obatMap =
                       med['obat'] is Map ? med['obat'] as Map : null;
                   final mName = (med['nama_obat'] ??
@@ -169,13 +196,19 @@ class _RiwayatObatScreenState extends State<RiwayatObatScreen> {
                                 .toString(),
                           )?.round() ??
                       50000;
+                  final satuan = (med['satuan_kemasan'] ??
+                          med['satuan'] ??
+                          '$mQty unit')
+                      .toString();
+                  final bentuk = (med['aturan_pakai'] ??
+                          med['bentuk_sediaan'] ??
+                          'Sesuai petunjuk')
+                      .toString();
                   parsedMeds.add(
                     RiwayatObatDetail(
                       name: mName,
-                      dosage: (med['aturan_pakai'] ?? 'Sesuai petunjuk')
-                          .toString(),
-                      packageInfo:
-                          (med['satuan'] ?? '$mQty unit').toString(),
+                      dosage: bentuk,
+                      packageInfo: satuan,
                       qty: mQty,
                       price: mPrice,
                     ),
@@ -203,11 +236,25 @@ class _RiwayatObatScreenState extends State<RiwayatObatScreen> {
                     item['apotek_name'] ??
                     'Apotek Mitra GIAT')
                 .toString();
+            final pharmacyId =
+                (item['id_apotek'] ?? apotekMap?['id'])?.toString();
+            final pharmacyAddress =
+                (item['alamat_apotek'] ?? apotekMap?['alamat'])?.toString();
+            final pharmacyLatLong = (item['lokasi_lat_long_apotek'] ??
+                    apotekMap?['lokasi_lat_long'])
+                ?.toString();
 
-            final docName = item['nama_dokter']?.toString() ??
+            final rawDocName = item['nama_dokter']?.toString() ??
                 (item['dokter'] is Map
                     ? item['dokter']['nama']?.toString()
                     : null);
+            final docName = (rawDocName != null && rawDocName.trim().isNotEmpty)
+                ? rawDocName.trim()
+                : null;
+
+            final rawResepNo =
+                (item['no_resep'] ?? item['resep_id'] ?? item['id_resep'])
+                    ?.toString();
 
             list.add(RiwayatPesananData(
               rawId: rawId,
@@ -215,6 +262,7 @@ class _RiwayatObatScreenState extends State<RiwayatObatScreen> {
               orderDate: dateStr,
               orderTime: timeStr,
               status: displayStatus,
+              rawStatusPesanan: rawStatusPesanan,
               statusPembayaran: statusBayar,
               snapToken: item['snap_token']?.toString(),
               redirectUrl: item['redirect_url']?.toString(),
@@ -222,13 +270,30 @@ class _RiwayatObatScreenState extends State<RiwayatObatScreen> {
                   ? const Color(0xFFD97706)
                   : (displayStatus.toLowerCase().contains('selesai')
                       ? const Color(0xFF16A34A)
-                      : _amberStatus),
+                      : (displayStatus.toLowerCase().contains('kirim')
+                          ? const Color(0xFF0284C7)
+                          : (displayStatus.toLowerCase().contains('batal')
+                              ? const Color(0xFFDC2626)
+                              : _amberStatus))),
               isMelaluiResep: item['is_resep'] == true ||
                   item['resep_id'] != null ||
-                  item['id_resep'] != null,
-              resepNumber: (item['resep_id'] ?? item['id_resep'])?.toString(),
+                  item['id_resep'] != null ||
+                  (item['tipe_pesanan']?.toString().toLowerCase() == 'resep'),
+              resepNumber: rawResepNo,
               doctorName: docName,
               pharmacyName: pharmacyName,
+              pharmacyId: pharmacyId,
+              pharmacyAddress: pharmacyAddress,
+              pharmacyLatLong: pharmacyLatLong,
+              recipientName: item['nama_penerima']?.toString(),
+              recipientPhone: item['no_hp_penerima']?.toString(),
+              recipientAddress: item['alamat_pengiriman']?.toString(),
+              pickupMethod: item['metode_pengambilan']?.toString(),
+              createdAt: item['created_at']?.toString(),
+              updatedAt: item['updated_at']?.toString(),
+              progressStep: int.tryParse(
+                  (item['progress_step'] ?? '').toString()),
+              rawItems: rawItems.isNotEmpty ? rawItems : null,
               totalPrice: total,
               paymentMethod: (item['metode_pembayaran'] ?? 'Midtrans Snap')
                   .toString()
@@ -261,12 +326,72 @@ class _RiwayatObatScreenState extends State<RiwayatObatScreen> {
 
   String _mapOrderStatusLabel(String raw) {
     final lower = raw.toLowerCase().trim();
-    if (lower == 'menunggu_konfirmasi') return 'Sedang Diproses';
+    if (lower == 'menunggu_konfirmasi') return 'Menunggu Konfirmasi';
     if (lower == 'diproses') return 'Sedang Diproses';
-    if (lower == 'dikirim') return 'Sedang Dikirim';
+    if (lower == 'dikirim') return 'Dalam Pengiriman';
     if (lower == 'selesai') return 'Selesai Diterima';
     if (lower == 'dibatalkan') return 'Dibatalkan';
     return raw;
+  }
+
+  OrderCheckoutData _buildOrderCheckoutData(
+    RiwayatPesananData order, {
+    String? overrideStatusPembayaran,
+  }) {
+    double? aptLat;
+    double? aptLng;
+    final rawLatLng = order.pharmacyLatLong;
+    if (rawLatLng != null && rawLatLng.contains(',')) {
+      final parts = rawLatLng.split(',');
+      if (parts.length >= 2) {
+        aptLat = double.tryParse(parts[0].trim());
+        aptLng = double.tryParse(parts[1].trim());
+      }
+    }
+
+    final isSelesai = order.rawStatusPesanan.toLowerCase().contains('selesai') ||
+        order.status.toLowerCase().contains('selesai');
+    final isAmbil =
+        order.pickupMethod?.toLowerCase().contains('ambil') == true;
+    final resolvedEstimated = isSelesai
+        ? (order.updatedAt != null && order.updatedAt!.isNotEmpty
+            ? TimeUtils.formatDateTimeWithZone(order.updatedAt,
+                useIndonesianMonth: true)
+            : '${order.orderDate} • ${order.orderTime}')
+        : (isAmbil
+            ? 'Ambil di ${order.pharmacyName}'
+            : 'Estimasi dihitung dari lokasi apotek');
+
+    return OrderCheckoutData(
+      idPesanan: order.rawId,
+      orderNumber: order.orderId,
+      prescriptionNumber: order.resepNumber ?? '',
+      itemCount: '${order.medicines.length} Jenis Obat',
+      totalAmount: order.totalPrice,
+      totalAmountFormatted: _formatRupiah(order.totalPrice),
+      paymentMethod: order.paymentMethod,
+      pickupMethod: isAmbil ? 'Ambil di Apotek' : 'Antar ke Alamat',
+      recipientName: (order.recipientName != null &&
+              order.recipientName!.trim().isNotEmpty)
+          ? order.recipientName!
+          : widget.userName,
+      recipientPhone: order.recipientPhone ?? '',
+      recipientAddress: order.recipientAddress ?? '',
+      estimatedArrival: resolvedEstimated,
+      statusPembayaran: overrideStatusPembayaran ?? order.statusPembayaran,
+      statusPesanan: order.rawStatusPesanan,
+      snapToken: order.snapToken,
+      redirectUrl: order.redirectUrl,
+      apotekId: order.pharmacyId,
+      apotekName: order.pharmacyName,
+      apotekAddress: order.pharmacyAddress ?? '',
+      apotekLat: aptLat,
+      apotekLng: aptLng,
+      items: order.rawItems,
+      createdAt: order.createdAt,
+      updatedAt: order.updatedAt,
+      progressStep: order.progressStep,
+    );
   }
 
   Future<void> _handlePayOrderMidtrans(RiwayatPesananData order) async {
@@ -375,13 +500,11 @@ class _RiwayatObatScreenState extends State<RiwayatObatScreen> {
           builder: (_) => LacakObatScreen(
             userName: widget.userName,
             orderId: order.orderId,
+            status: order.status,
             pesananId: order.rawId,
-            orderData: OrderCheckoutData(
-              idPesanan: order.rawId,
-              orderNumber: order.orderId,
-              totalAmount: order.totalPrice,
-              totalAmountFormatted: _formatRupiah(order.totalPrice),
-              statusPembayaran: 'lunas',
+            orderData: _buildOrderCheckoutData(
+              order,
+              overrideStatusPembayaran: 'lunas',
             ),
           ),
         ),
@@ -419,13 +542,11 @@ class _RiwayatObatScreenState extends State<RiwayatObatScreen> {
           builder: (_) => LacakObatScreen(
             userName: widget.userName,
             orderId: order.orderId,
+            status: order.status,
             pesananId: order.rawId,
-            orderData: OrderCheckoutData(
-              idPesanan: order.rawId,
-              orderNumber: order.orderId,
-              totalAmount: order.totalPrice,
-              totalAmountFormatted: _formatRupiah(order.totalPrice),
-              statusPembayaran: 'lunas',
+            orderData: _buildOrderCheckoutData(
+              order,
+              overrideStatusPembayaran: 'lunas',
             ),
           ),
         ),
@@ -969,8 +1090,8 @@ class _RiwayatObatScreenState extends State<RiwayatObatScreen> {
                 if (order.statusPembayaran.toLowerCase() !=
                     'menunggu_pembayaran')
                   OutlinedButton.icon(
-                    onPressed: () {
-                      Navigator.push(
+                    onPressed: () async {
+                      await Navigator.push(
                         context,
                         MaterialPageRoute(
                           builder: (_) => LacakObatScreen(
@@ -978,19 +1099,13 @@ class _RiwayatObatScreenState extends State<RiwayatObatScreen> {
                             orderId: order.orderId,
                             status: order.status,
                             pesananId: order.rawId,
-                            orderData: OrderCheckoutData(
-                              idPesanan: order.rawId,
-                              orderNumber: order.orderId,
-                              totalAmount: order.totalPrice,
-                              totalAmountFormatted:
-                                  _formatRupiah(order.totalPrice),
-                              statusPembayaran: order.statusPembayaran,
-                              snapToken: order.snapToken,
-                              redirectUrl: order.redirectUrl,
-                            ),
+                            orderData: _buildOrderCheckoutData(order),
                           ),
                         ),
                       );
+                      if (mounted && widget.autoFetch) {
+                        _fetchRiwayatFromApi();
+                      }
                     },
                     style: OutlinedButton.styleFrom(
                       foregroundColor: _darkGreen,

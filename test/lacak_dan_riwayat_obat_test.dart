@@ -121,4 +121,58 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     await tester.pump();
   });
+
+  testWidgets('LacakObatScreen renders completed Selesai Diterima order with 100% progress and real data', (WidgetTester tester) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: LacakObatScreen(
+          userName: 'Budi Santoso',
+          orderId: 'ORD-REAL-999',
+          status: 'Selesai Diterima',
+          orderData: OrderCheckoutData(
+            orderNumber: 'ORD-REAL-999',
+            statusPesanan: 'selesai',
+            statusPembayaran: 'lunas',
+            paymentMethod: 'QRIS',
+            recipientName: 'Budi Santoso',
+            recipientPhone: '081999888777',
+            recipientAddress: 'Jl. Jawa No. 15, Sumbersari, Jember',
+            apotekName: 'Apotek Sehat Jember',
+            apotekAddress: 'Jl. Ahmad Yani No. 50, Jember',
+            apotekLat: -8.1700,
+            apotekLng: 113.7000,
+            createdAt: '2026-12-01T10:00:00Z',
+            updatedAt: '2026-12-01T11:30:00Z',
+            items: [
+              {
+                'nama_obat': 'Amlodipine 10mg',
+                'jumlah': 2,
+                'satuan_kemasan': 'Strip',
+                'bentuk_sediaan': 'Tablet',
+                'subtotal': 40000,
+              }
+            ],
+          ),
+        ),
+      ),
+    );
+
+    await tester.pump();
+
+    expect(find.text('Selesai Diterima'), findsOneWidget);
+    expect(find.text('Menunggu Konfirmasi'), findsNothing);
+    expect(find.text('100% Perjalanan'), findsOneWidget);
+    expect(find.text('12% Perjalanan'), findsNothing);
+    expect(find.text('PENGIRIMAN SELESAI'), findsOneWidget);
+    expect(find.text('Tiba di Tujuan'), findsOneWidget);
+    expect(find.text('Pesanan Selesai Diterima'), findsOneWidget);
+    expect(find.text('Status Pembayaran: LUNAS (QRIS)'), findsOneWidget);
+    expect(find.text('Budi Santoso • 081999888777'), findsOneWidget);
+    expect(find.text('Apotek Sehat Jember'), findsNWidgets(2));
+    expect(find.text('Amlodipine 10mg'), findsOneWidget);
+    expect(find.text('Pantau Live Kurir'), findsNothing);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+  });
 }
