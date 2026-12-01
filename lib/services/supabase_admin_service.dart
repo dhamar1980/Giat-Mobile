@@ -6186,8 +6186,8 @@ class SupabaseAdminService {
     final dosis = (data['dosis'] ?? data['dose'] ?? '-').toString().trim();
     final satuanKemasan = (data['satuan_kemasan'] ?? data['packageUnit'] ?? 'Strip / Box').toString().trim();
     final stokTotal = int.tryParse((data['stok_total'] ?? data['stock'] ?? '0').toString()) ?? 0;
-    final hargaBeli = double.tryParse((data['harga_beli'] ?? data['buyPrice'] ?? '0').toString()) ?? 0;
-    final hargaJual = double.tryParse((data['harga_jual'] ?? data['sellPrice'] ?? '0').toString()) ?? 0;
+    final hargaBeli = (double.tryParse((data['harga_beli'] ?? data['buyPrice'] ?? '0').toString()) ?? 0).round();
+    final hargaJual = (double.tryParse((data['harga_jual'] ?? data['sellPrice'] ?? '0').toString()) ?? 0).round();
     final aturanPakai = (data['aturan_pakai_umum'] ?? data['usageRule'] ?? 'Gunakan sesuai petunjuk dokter atau apoteker.').toString().trim();
     final fotoObat = (data['foto_obat'] ?? data['imagePath'])?.toString().trim();
     final rawExp = (data['tanggal_kadaluwarsa'] ?? data['expDate'] ?? '2028-12-31').toString();
@@ -6262,6 +6262,89 @@ class SupabaseAdminService {
     };
   }
 
+  /// Menemukan `id_obat` milik apotek aktif dari `id_obat` atau fallback `nama_obat`
+  Future<String?> _resolveApotekObatId(
+    Map<String, dynamic> data, {
+    required String aptId,
+  }) async {
+    final rawIdObat = (data['id_obat'] ?? data['obat_id'] ?? data['medicineId'] ?? '').toString().trim();
+    final medName = (data['nama_obat'] ?? data['medicineName'] ?? '').toString().trim();
+
+    if (rawIdObat.isNotEmpty && !rawIdObat.startsWith('#MED-')) {
+      final byId = await _exec(
+        '''
+        SELECT TRIM(id_obat) AS id_obat
+        FROM obat
+        WHERE TRIM(id_obat) = @idObat
+          AND TRIM(id_apotek) = @aptId
+        LIMIT 1
+        ''',
+        parameters: {'idObat': rawIdObat, 'aptId': aptId},
+      );
+      if (byId.isNotEmpty) {
+        return byId.first.toColumnMap()['id_obat']?.toString().trim();
+      }
+    }
+
+    if (medName.isNotEmpty) {
+      final byName = await _exec(
+        '''
+        SELECT TRIM(id_obat) AS id_obat
+        FROM obat
+        WHERE TRIM(id_apotek) = @aptId
+          AND LOWER(TRIM(nama_obat)) = LOWER(@nama)
+        LIMIT 1
+        ''',
+        parameters: {'aptId': aptId, 'nama': medName},
+      );
+      if (byName.isNotEmpty) {
+        return byName.first.toColumnMap()['id_obat']?.toString().trim();
+      }
+    }
+    return null;
+  }
+
+  /// Memperbarui harga beli dan harga jual obat di tabel `obat` Supabase tanpa menambah stok
+  Future<Map<String, dynamic>?> updateApotekObatPrice(
+    Map<String, dynamic> data, {
+    String? apotekId,
+    String? apotekName,
+  }) async {
+    if (_isTest) return null;
+    final aptId = await resolveCurrentApotekId(
+      overrideApotekId: apotekId,
+      apotekName: apotekName,
+    );
+    if (aptId == null) return null;
+
+    final targetObatId = await _resolveApotekObatId(data, aptId: aptId);
+    if (targetObatId == null || targetObatId.isEmpty) return null;
+
+    final buyPrice = (double.tryParse((data['harga_beli'] ?? data['buyPrice'] ?? '0').toString()) ?? 0).round();
+    final sellPrice = (double.tryParse((data['harga_jual'] ?? data['sellPrice'] ?? '0').toString()) ?? 0).round();
+
+    final updated = await _exec(
+      '''
+      UPDATE obat
+      SET harga_beli = CASE WHEN @buyPrice::numeric > 0 THEN @buyPrice::numeric ELSE harga_beli END,
+          harga_jual = CASE WHEN @sellPrice::numeric > 0 THEN @sellPrice::numeric ELSE harga_jual END,
+          updated_at = NOW()
+      WHERE TRIM(id_obat) = @idObat
+      RETURNING TRIM(id_obat) AS id_obat,
+                ROUND(COALESCE(harga_beli, 0))::int AS harga_beli,
+                ROUND(COALESCE(harga_jual, 0))::int AS harga_jual
+      ''',
+      parameters: {
+        'idObat': targetObatId,
+        'buyPrice': buyPrice,
+        'sellPrice': sellPrice,
+      },
+    );
+
+    if (updated.isEmpty) return null;
+    return _normalizeMap(updated.first.toColumnMap());
+  }
+
   /// Menambahkan batch stok obat baru & memperbarui `stok_total` di tabel `obat` & `obat_batches` Supabase
   Future<Map<String, dynamic>?> addApotekStockBatch(
     Map<String, dynamic> data, {
@@ -6275,32 +6358,12 @@ class SupabaseAdminService {
     );
     if (aptId == null) return null;
 
-    final rawIdObat = (data['id_obat'] ?? data['medicineId'] ?? '').toString().replaceAll('#MED-', '').trim();
-    final medName = (data['nama_obat'] ?? data['medicineName'] ?? '').toString().trim();
-
-    String? targetObatId;
-    if (rawIdObat.length >= 30) {
-      targetObatId = rawIdObat;
-    } else if (medName.isNotEmpty) {
-      final byName = await _exec(
-        '''
-        SELECT TRIM(id_obat) AS id_obat
-        FROM obat
-        WHERE TRIM(id_apotek) = @aptId
-          AND LOWER(TRIM(nama_obat)) = LOWER(@nama)
-        LIMIT 1
-        ''',
-        parameters: {'aptId': aptId, 'nama': medName},
-      );
-      if (byName.isNotEmpty) {
-        targetObatId = byName.first.toColumnMap()['id_obat']?.toString().trim();
-      }
-    }
+    final targetObatId = await _resolveApotekObatId(data, aptId: aptId);
     if (targetObatId == null || targetObatId.isEmpty) return null;
 
     final qty = int.tryParse((data['jumlah'] ?? data['quantity'] ?? data['stok_batch'] ?? '0').toString()) ?? 0;
-    final buyPrice = double.tryParse((data['harga_beli'] ?? data['buyPrice'] ?? '0').toString()) ?? 0;
-    final sellPrice = double.tryParse((data['harga_jual'] ?? data['sellPrice'] ?? '0').toString()) ?? 0;
+    final buyPrice = (double.tryParse((data['harga_beli'] ?? data['buyPrice'] ?? '0').toString()) ?? 0).round();
+    final sellPrice = (double.tryParse((data['harga_jual'] ?? data['sellPrice'] ?? '0').toString()) ?? 0).round();
     final rawBatchNo = (data['no_batch'] ?? data['batchNo'] ?? '').toString().trim();
     final batchNo = rawBatchNo.isNotEmpty
         ? '$rawBatchNo-${DateTime.now().millisecondsSinceEpoch % 1000}'
@@ -6309,29 +6372,31 @@ class SupabaseAdminService {
     final expDate = _parseIndonesianOrIsoDate(rawExp);
     final expDateStr = '${expDate.year}-${expDate.month.toString().padLeft(2, '0')}-${expDate.day.toString().padLeft(2, '0')}';
 
-    await _exec(
-      '''
-      INSERT INTO obat_batches (
-        id, id_obat, id_apotek, no_batch, stok_batch, tanggal_kadaluwarsa, status, created_at, updated_at
-      ) VALUES (
-        gen_random_uuid()::text, @idObat, @aptId, @noBatch, @qty, @expDate::date, 'tersedia', NOW(), NOW()
-      )
-      ''',
-      parameters: {
-        'idObat': targetObatId,
-        'aptId': aptId,
-        'noBatch': batchNo,
-        'qty': qty,
-        'expDate': expDateStr,
-      },
-    );
+    if (qty > 0) {
+      await _exec(
+        '''
+        INSERT INTO obat_batches (
+          id, id_obat, id_apotek, no_batch, stok_batch, tanggal_kadaluwarsa, status, created_at, updated_at
+        ) VALUES (
+          gen_random_uuid()::text, @idObat, @aptId, @noBatch, @qty, @expDate::date, 'tersedia', NOW(), NOW()
+        )
+        ''',
+        parameters: {
+          'idObat': targetObatId,
+          'aptId': aptId,
+          'noBatch': batchNo,
+          'qty': qty,
+          'expDate': expDateStr,
+        },
+      );
+    }
 
     await _exec(
       '''
       UPDATE obat
       SET stok_total = COALESCE(stok_total, 0) + @qty,
-          harga_beli = CASE WHEN @buyPrice > 0 THEN @buyPrice ELSE harga_beli END,
-          harga_jual = CASE WHEN @sellPrice > 0 THEN @sellPrice ELSE harga_jual END,
+          harga_beli = CASE WHEN @buyPrice::numeric > 0 THEN @buyPrice::numeric ELSE harga_beli END,
+          harga_jual = CASE WHEN @sellPrice::numeric > 0 THEN @sellPrice::numeric ELSE harga_jual END,
           updated_at = NOW()
       WHERE TRIM(id_obat) = @idObat
       ''',
@@ -6347,6 +6412,8 @@ class SupabaseAdminService {
       'id_obat': targetObatId,
       'no_batch': rawBatchNo.isNotEmpty ? rawBatchNo : batchNo,
       'stok_batch': qty,
+      'harga_beli': buyPrice,
+      'harga_jual': sellPrice,
       'tanggal_kadaluwarsa': expDateStr,
     };
   }

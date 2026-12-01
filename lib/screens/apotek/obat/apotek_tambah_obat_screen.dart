@@ -40,8 +40,8 @@ class _ApotekTambahObatScreenState extends State<ApotekTambahObatScreen> {
   final TextEditingController _packageCtrl = TextEditingController(text: 'Strip / Box (100 Kaplet)');
   final TextEditingController _stockCtrl = TextEditingController(text: '50');
   final TextEditingController _expCtrl = TextEditingController(text: '12/31/2028');
-  final TextEditingController _buyPriceCtrl = TextEditingController(text: 'Rp. 275.000,00');
-  final TextEditingController _sellPriceCtrl = TextEditingController(text: 'Rp. 320.000,00');
+  final TextEditingController _buyPriceCtrl = TextEditingController(text: 'Rp. 275.000');
+  final TextEditingController _sellPriceCtrl = TextEditingController(text: 'Rp. 320.000');
   final TextEditingController _notesCtrl = TextEditingController(text: '1 kaplet per 5 kg berat badan per hari, dibagi 3 dosis saat makan besar.');
 
   String _selectedCategory = 'Obat Ginjal';
@@ -121,7 +121,7 @@ class _ApotekTambahObatScreenState extends State<ApotekTambahObatScreen> {
       RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))'),
       (m) => '${m[1]}.',
     );
-    return 'Rp. $s,00';
+    return 'Rp. $s';
   }
 
   void _clearForm() {
@@ -404,8 +404,16 @@ class _ApotekTambahObatScreenState extends State<ApotekTambahObatScreen> {
   }
 
   int _parsePrice(String input, int fallback) {
-    final cleaned = input.replaceAll(RegExp(r'[^0-9]'), '');
+    final beforeComma = input.split(',').first;
+    final cleaned = beforeComma.replaceAll(RegExp(r'[^0-9]'), '');
+    if (cleaned.isEmpty) return fallback;
     return int.tryParse(cleaned) ?? fallback;
+  }
+
+  String? _validatePrice(String? value) {
+    if (value == null || value.trim().isEmpty) return 'Wajib diisi';
+    if (_parsePrice(value, 0) <= 0) return 'Harga harus lebih dari 0';
+    return null;
   }
 
   Future<void> _saveNewMedicine() async {
@@ -1175,10 +1183,10 @@ class _ApotekTambahObatScreenState extends State<ApotekTambahObatScreen> {
                           const SizedBox(height: 6),
                           TextFormField(
                             controller: _buyPriceCtrl,
-                            keyboardType: TextInputType.text,
+                            keyboardType: TextInputType.number,
                             style: GoogleFonts.inter(fontSize: 14, color: const Color(0xFF0F172A)),
-                            decoration: _buildInputDecoration(hint: 'Rp. 12.000,00'),
-                            validator: (v) => (v == null || v.isEmpty) ? 'Wajib diisi' : null,
+                            decoration: _buildInputDecoration(hint: 'Rp. 12.000'),
+                            validator: _validatePrice,
                           ),
 
                           const SizedBox(height: 14),
@@ -1188,10 +1196,10 @@ class _ApotekTambahObatScreenState extends State<ApotekTambahObatScreen> {
                           const SizedBox(height: 6),
                           TextFormField(
                             controller: _sellPriceCtrl,
-                            keyboardType: TextInputType.text,
+                            keyboardType: TextInputType.number,
                             style: GoogleFonts.inter(fontSize: 14, color: const Color(0xFF0F172A)),
-                            decoration: _buildInputDecoration(hint: 'Rp. 16.500,00'),
-                            validator: (v) => (v == null || v.isEmpty) ? 'Wajib diisi' : null,
+                            decoration: _buildInputDecoration(hint: 'Rp. 16.500'),
+                            validator: _validatePrice,
                           ),
                         ],
                       ),

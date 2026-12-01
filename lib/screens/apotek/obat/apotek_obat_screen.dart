@@ -131,8 +131,7 @@ class _ApotekObatScreenState extends State<ApotekObatScreen> {
         builder: (_) => ApotekDetailObatScreen(
           medicine: med,
           onStockUpdated: () {
-            _fetchLiveObat();
-            setState(() {});
+            if (mounted) setState(() {});
           },
         ),
       ),
@@ -904,16 +903,34 @@ class _ApotekObatScreenState extends State<ApotekObatScreen> {
                       ),
                     ),
                     Flexible(
-                      child: Text(
-                        'Rp. ${_formatCurrency(med.sellPrice)},00 / $displayUnit',
-                        textAlign: TextAlign.end,
-                        style: GoogleFonts.inter(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w700,
-                          color: const Color(0xFF0F172A),
+                      child: InkWell(
+                        onTap: () => _openDetail(med),
+                        borderRadius: BorderRadius.circular(6),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          mainAxisAlignment: MainAxisAlignment.end,
+                          children: [
+                            Flexible(
+                              child: Text(
+                                'Rp. ${_formatCurrency(med.sellPrice)} / $displayUnit',
+                                textAlign: TextAlign.end,
+                                style: GoogleFonts.inter(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w700,
+                                  color: const Color(0xFF0F172A),
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            const SizedBox(width: 5),
+                            const Icon(
+                              Icons.edit_outlined,
+                              size: 14,
+                              color: _darkGreen,
+                            ),
+                          ],
                         ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
                       ),
                     ),
                   ],

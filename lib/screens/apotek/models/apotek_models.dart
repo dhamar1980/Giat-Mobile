@@ -1180,6 +1180,24 @@ class ApotekMockData {
     ));
   }
 
+  static void updateMedicinePrice({
+    required String medicineId,
+    required int buyPrice,
+    required int sellPrice,
+  }) {
+    final med = medicines.firstWhere((m) => m.id == medicineId);
+    if (buyPrice > 0) med.buyPrice = buyPrice;
+    if (sellPrice > 0) med.sellPrice = sellPrice;
+
+    activities.insert(0, ApotekActivity(
+      id: 'act-${DateTime.now().millisecondsSinceEpoch}',
+      title: 'Memperbarui Harga Obat',
+      subtitle: '${med.name} • Harga Jual: Rp. ${med.sellPrice}',
+      timeText: 'Baru saja',
+      type: 'obat',
+    ));
+  }
+
   static void addStockBatch({
     required String medicineId,
     required String batchNo,
@@ -1191,6 +1209,8 @@ class ApotekMockData {
     final med = medicines.firstWhere((m) => m.id == medicineId);
     final beforeStock = med.stock;
     med.stock += quantity;
+    if (buyPrice > 0) med.buyPrice = buyPrice;
+    if (sellPrice > 0) med.sellPrice = sellPrice;
     med.batches.insert(0, ApotekMedicineBatch(
       batchNo: batchNo,
       qtyText: '$quantity ${med.stockUnit}',

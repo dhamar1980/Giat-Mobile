@@ -588,6 +588,44 @@ class ApotekApiService {
     }
   }
 
+  /// PUT /apotek/obat/price
+  Future<ApiResponse<Map<String, dynamic>>> updateHargaObat(
+    Map<String, dynamic> data, {
+    String? apotekId,
+    String? apotekName,
+  }) async {
+    if (!_isTest) {
+      try {
+        final sbRes = await SupabaseAdminService.instance.updateApotekObatPrice(
+          data,
+          apotekId: apotekId,
+          apotekName: apotekName,
+        );
+        if (sbRes != null) {
+          return ApiResponse.success(
+            message: 'Harga obat berhasil diperbarui di Supabase.',
+            data: sbRes,
+          );
+        }
+        return ApiResponse.error(message: 'Gagal memperbarui harga: Data obat tidak ditemukan.');
+      } catch (e) {
+        debugPrint('⚠️ Supabase updateApotekObatPrice note: $e');
+        return ApiResponse.error(message: 'Gagal memperbarui harga obat: $e');
+      }
+    }
+
+    try {
+      final response = await _client.dio.put('/apotek/obat/price', data: data);
+      return ApiResponse.success(
+        message: response.data?['message'] ?? 'Harga obat berhasil diperbarui.',
+        data: response.data?['data'] as Map<String, dynamic>?,
+        statusCode: response.statusCode,
+      );
+    } catch (e) {
+      return ApiResponse.error(message: ApiClient.getErrorMessage(e));
+    }
+  }
+
   /// POST /apotek/obat/update-stock
   Future<ApiResponse<Map<String, dynamic>>> updateStock(
     Map<String, dynamic> data, {

@@ -6,7 +6,6 @@ import 'package:giat/screens/apotek/pesanan/apotek_pesanan_screen.dart';
 import 'package:giat/screens/apotek/pesanan/apotek_detail_pesanan_screen.dart';
 import 'package:giat/screens/apotek/resep/apotek_detail_resep_screen.dart';
 import 'package:giat/screens/apotek/obat/apotek_obat_screen.dart';
-import 'package:giat/screens/apotek/obat/apotek_detail_obat_screen.dart';
 import 'package:giat/screens/apotek/obat/apotek_tambah_obat_screen.dart';
 import 'package:giat/screens/apotek/profile/apotek_profile_screen.dart';
 import 'package:giat/screens/apotek/profile/apotek_status_layanan_screen.dart';
@@ -227,28 +226,60 @@ void main() {
     expect(find.text('Paracetamol 500 mg'), findsOneWidget);
   });
 
-  testWidgets('ApotekDetailObatScreen allows adding stock batch', (tester) async {
+  testWidgets('ApotekDetailObatScreen allows editing price and adding stock batch, then pops back', (tester) async {
     tester.view.physicalSize = const Size(450, 950);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
 
     final med = ApotekMockData.medicines.first;
     final initialStock = med.stock;
+    final initialBuy = med.buyPrice;
+    final initialSell = med.sellPrice;
+    addTearDown(() {
+      med.stock = initialStock;
+      med.buyPrice = initialBuy;
+      med.sellPrice = initialSell;
+    });
 
     await tester.pumpWidget(
-      MaterialApp(
-        home: ApotekDetailObatScreen(medicine: med),
+      const MaterialApp(
+        home: ApotekObatScreen(),
       ),
     );
     await tester.pumpAndSettle();
 
+    // Open Detail Obat from list
+    await tester.tap(find.text('Lihat Detail').first);
+    await tester.pumpAndSettle();
+
     expect(find.text('Kembali'), findsOneWidget);
     expect(find.text('Detail Obat'), findsOneWidget);
+    expect(find.text('Edit Harga Obat'), findsOneWidget);
+    expect(find.text('Simpan Perubahan Harga'), findsOneWidget);
     expect(find.text('Rincian Tambah Stok'), findsOneWidget);
     expect(find.text('Simpan Tambahan Stok'), findsOneWidget);
     expect(find.text('Riwayat Batch Terakhir'), findsOneWidget);
 
-    // Verify Nomor Batch Baru is at the top of the form, filled and readOnly
+    // Edit price only and tap Simpan Perubahan Harga
+    await tester.enterText(find.widgetWithText(TextFormField, 'Rp. 3.500'), '4500');
+    await tester.enterText(find.widgetWithText(TextFormField, 'Rp. 5.000'), '7500');
+    await tester.ensureVisible(find.text('Simpan Perubahan Harga'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Simpan Perubahan Harga'));
+    await tester.pumpAndSettle();
+
+    // Verify price updated, stock unchanged, and returned to ApotekObatScreen
+    expect(med.buyPrice, 4500);
+    expect(med.sellPrice, 7500);
+    expect(med.stock, initialStock);
+    expect(find.text('Daftar Inventaris Obat'), findsOneWidget);
+    expect(find.textContaining('Rp. 7.500'), findsWidgets);
+
+    // Re-open Detail Obat to test adding stock batch + price update + pop back
+    await tester.tap(find.text('Lihat Detail').first);
+    await tester.pumpAndSettle();
+
+    // Verify Nomor Batch Baru is at the top of the stock form, filled and readOnly
     final batchLabelFinder = find.byWidgetPredicate(
       (w) => w is RichText && w.text.toPlainText().contains('Nomor Batch Baru'),
     );
@@ -265,23 +296,29 @@ void main() {
     expect(batchTextFieldFinder, findsOneWidget);
     expect(find.text('Sistem'), findsOneWidget);
 
+    await tester.enterText(find.widgetWithText(TextFormField, 'Rp. 7.500'), '8000');
     await tester.ensureVisible(find.text('Simpan Tambahan Stok'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Simpan Tambahan Stok'));
     await tester.pumpAndSettle();
 
-    // Verify stock increased
+    // Verify stock increased, price updated, and returned to ApotekObatScreen
     expect(med.stock, greaterThan(initialStock));
+    expect(med.sellPrice, 8000);
+    expect(find.text('Daftar Inventaris Obat'), findsOneWidget);
   });
 
-  testWidgets('ApotekTambahObatScreen renders all sections, preview, and allows adding new medicine', (tester) async {
+  testWidgets('ApotekTambahObatScreen renders without ,00 on price and saves reasonable price', (tester) async {
     tester.view.physicalSize = const Size(450, 1000);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
 
+    ApotekMedicine? added;
     await tester.pumpWidget(
-      const MaterialApp(
-        home: ApotekTambahObatScreen(),
+      MaterialApp(
+        home: ApotekTambahObatScreen(
+          onMedicineAdded: ([med]) => added = med,
+        ),
       ),
     );
     await tester.pumpAndSettle();
@@ -295,6 +332,22 @@ void main() {
     expect(find.text('Aturan & Catatan Khusus'), findsOneWidget);
     expect(find.text('Simpan Obat Stok'), findsOneWidget);
     expect(find.text('Batal & Bersihkan Inputan'), findsOneWidget);
+
+    // Ensure ,00 is removed from price inputs
+    expect(find.text('Rp. 275.000,00'), findsNothing);
+    expect(find.text('Rp. 320.000,00'), findsNothing);
+    expect(find.text('Rp. 275.000'), findsOneWidget);
+    expect(find.text('Rp. 320.000'), findsOneWidget);
+
+    // Tap Simpan Obat Stok and verify saved price is 275000 / 320000 (not 27500000 / 32000000)
+    await tester.ensureVisible(find.text('Simpan Obat Stok'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Simpan Obat Stok'));
+    await tester.pumpAndSettle();
+
+    expect(added, isNotNull);
+    expect(added!.buyPrice, 275000);
+    expect(added!.sellPrice, 320000);
   });
 
   testWidgets('ApotekProfileScreen and sub-screens render properly', (tester) async {

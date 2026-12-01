@@ -32,6 +32,7 @@ class _ApotekDetailObatScreenState extends State<ApotekDetailObatScreen> {
   static const _bgColor = Color(0xFFF8FAF9);
   static const _border = Color(0xFFE2E8F0);
 
+  final _priceFormKey = GlobalKey<FormState>();
   final _formKey = GlobalKey<FormState>();
   final TextEditingController _qtyCtrl = TextEditingController(text: '50');
   final TextEditingController _buyPriceCtrl = TextEditingController();
@@ -39,6 +40,8 @@ class _ApotekDetailObatScreenState extends State<ApotekDetailObatScreen> {
   final TextEditingController _batchCtrl = TextEditingController();
   final TextEditingController _expCtrl = TextEditingController(text: '14 Okt 2026');
   late String _selectedUnit;
+  bool _isSavingPrice = false;
+  bool _isSavingStock = false;
 
   @override
   void initState() {
@@ -84,8 +87,16 @@ class _ApotekDetailObatScreenState extends State<ApotekDetailObatScreen> {
   }
 
   int _parsePrice(String input, int fallback) {
-    final cleaned = input.replaceAll(RegExp(r'[^0-9]'), '');
+    final beforeComma = input.split(',').first;
+    final cleaned = beforeComma.replaceAll(RegExp(r'[^0-9]'), '');
+    if (cleaned.isEmpty) return fallback;
     return int.tryParse(cleaned) ?? fallback;
+  }
+
+  String? _validatePrice(String? value) {
+    if (value == null || value.trim().isEmpty) return 'Wajib diisi';
+    if (_parsePrice(value, 0) <= 0) return 'Harga harus lebih dari 0';
+    return null;
   }
 
   Future<void> _pickExpDate() async {
@@ -121,8 +132,74 @@ class _ApotekDetailObatScreenState extends State<ApotekDetailObatScreen> {
     }
   }
 
+  Future<void> _savePriceOnly() async {
+    if (_isSavingPrice || _isSavingStock) return;
+    if (!(_priceFormKey.currentState?.validate() ?? false)) return;
+
+    final buy = _parsePrice(_buyPriceCtrl.text, 0);
+    final sell = _parsePrice(_sellPriceCtrl.text, 0);
+    if (buy <= 0 || sell <= 0) return;
+
+    setState(() => _isSavingPrice = true);
+    try {
+      final isTest = Platform.environment.containsKey('FLUTTER_TEST');
+      if (isTest) {
+        ApotekMockData.updateMedicinePrice(
+          medicineId: widget.medicine.id,
+          buyPrice: buy,
+          sellPrice: sell,
+        );
+      } else {
+        final res = await ApotekApiService().updateHargaObat({
+          'id_obat': widget.medicine.dbId ?? widget.medicine.id,
+          'obat_id': widget.medicine.dbId ?? widget.medicine.id,
+          'nama_obat': widget.medicine.name,
+          'harga_beli': buy,
+          'harga_jual': sell,
+        });
+        if (!mounted) return;
+        if (!res.success) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(res.message.isNotEmpty ? res.message : 'Gagal memperbarui harga obat.'),
+              backgroundColor: const Color(0xFFDC2626),
+              behavior: SnackBarBehavior.floating,
+            ),
+          );
+          return;
+        }
+      }
+
+      if (!mounted) return;
+      widget.medicine.buyPrice = buy;
+      widget.medicine.sellPrice = sell;
+      widget.onStockUpdated?.call();
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Harga ${widget.medicine.name} berhasil diperbarui.'),
+          backgroundColor: _darkGreen,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+
+      if (Navigator.of(context).canPop()) {
+        Navigator.of(context).pop(true);
+      } else {
+        setState(() {});
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isSavingPrice = false);
+      }
+    }
+  }
+
   Future<void> _saveStockIncrement() async {
-    if (!_formKey.currentState!.validate()) return;
+    if (_isSavingPrice || _isSavingStock) return;
+    final priceOk = _priceFormKey.currentState?.validate() ?? true;
+    final stockOk = _formKey.currentState?.validate() ?? false;
+    if (!priceOk || !stockOk) return;
 
     final qty = int.tryParse(_qtyCtrl.text.replaceAll(RegExp(r'[^0-9]'), '').trim()) ?? 0;
     final buy = _parsePrice(_buyPriceCtrl.text, widget.medicine.buyPrice);
@@ -132,59 +209,83 @@ class _ApotekDetailObatScreenState extends State<ApotekDetailObatScreen> {
         : _batchCtrl.text.trim();
     final expDate = _expCtrl.text.trim().isEmpty ? '14 Okt 2026' : _expCtrl.text.trim();
 
-    if (Platform.environment.containsKey('FLUTTER_TEST')) {
-      ApotekMockData.addStockBatch(
-        medicineId: widget.medicine.id,
-        batchNo: batchNo,
-        expDate: expDate,
-        quantity: qty,
-        buyPrice: buy,
-        sellPrice: sell,
-      );
-    } else {
-      widget.medicine.stock += qty;
-      widget.medicine.batches.insert(
-        0,
-        ApotekMedicineBatch(
+    setState(() => _isSavingStock = true);
+    try {
+      final isTest = Platform.environment.containsKey('FLUTTER_TEST');
+      if (isTest) {
+        ApotekMockData.addStockBatch(
+          medicineId: widget.medicine.id,
           batchNo: batchNo,
-          qtyText: '$qty ${widget.medicine.stockUnit}',
           expDate: expDate,
-          status: 'Tersedia',
+          quantity: qty,
+          buyPrice: buy,
+          sellPrice: sell,
+        );
+      } else {
+        // Sinkronisasi ke Supabase & Backend Apotek
+        final res = await ApotekApiService().updateStock({
+          'id_obat': widget.medicine.dbId ?? widget.medicine.id,
+          'obat_id': widget.medicine.dbId ?? widget.medicine.id,
+          'nama_obat': widget.medicine.name,
+          'no_batch': batchNo,
+          'nomor_batch': batchNo,
+          'jumlah': qty,
+          'tanggal_kadaluwarsa': expDate,
+          'harga_beli': buy,
+          'harga_jual': sell,
+        });
+
+        if (!mounted) return;
+        if (!res.success) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(res.message.isNotEmpty ? res.message : 'Gagal menyimpan perubahan stok & harga.'),
+              backgroundColor: const Color(0xFFDC2626),
+              behavior: SnackBarBehavior.floating,
+            ),
+          );
+          return;
+        }
+
+        if (qty > 0) {
+          widget.medicine.stock += qty;
+          widget.medicine.batches.insert(
+            0,
+            ApotekMedicineBatch(
+              batchNo: batchNo,
+              qtyText: '$qty ${widget.medicine.stockUnit}',
+              expDate: expDate,
+              status: 'Tersedia',
+            ),
+          );
+        }
+      }
+
+      if (!mounted) return;
+      widget.medicine.buyPrice = buy;
+      widget.medicine.sellPrice = sell;
+      _batchCtrl.text = _generateBatchNo();
+
+      widget.onStockUpdated?.call();
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Berhasil menyimpan stok $qty $_selectedUnit & harga ${widget.medicine.name}.'),
+          backgroundColor: _darkGreen,
+          behavior: SnackBarBehavior.floating,
         ),
       );
+
+      if (Navigator.of(context).canPop()) {
+        Navigator.of(context).pop(true);
+      } else {
+        setState(() {});
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isSavingStock = false);
+      }
     }
-
-    widget.medicine.buyPrice = buy;
-    widget.medicine.sellPrice = sell;
-
-    // Sinkronisasi ke Supabase & Backend Apotek
-    await ApotekApiService().updateStock({
-      'id_obat': widget.medicine.dbId ?? widget.medicine.id,
-      'obat_id': widget.medicine.dbId ?? widget.medicine.id,
-      'nama_obat': widget.medicine.name,
-      'no_batch': batchNo,
-      'nomor_batch': batchNo,
-      'jumlah': qty,
-      'tanggal_kadaluwarsa': expDate,
-      'tanggal_kadaluarsa': expDate,
-      'harga_beli': buy,
-      'harga_jual': sell,
-    });
-
-    if (!mounted) return;
-    // Otomatis refresh batch number berikutnya
-    _batchCtrl.text = _generateBatchNo();
-
-    setState(() {});
-    widget.onStockUpdated?.call();
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('Berhasil menambahkan stok $qty $_selectedUnit untuk ${widget.medicine.name}.'),
-        backgroundColor: _darkGreen,
-        behavior: SnackBarBehavior.floating,
-      ),
-    );
   }
 
   Widget _buildMedicineImage(String? path) {
@@ -387,6 +488,15 @@ class _ApotekDetailObatScreenState extends State<ApotekDetailObatScreen> {
                                   color: const Color(0xFF065A37),
                                 ),
                               ),
+                              const SizedBox(height: 2),
+                              Text(
+                                'Jual: ${_formatRupiah(med.sellPrice)} • Beli: ${_formatRupiah(med.buyPrice)}',
+                                style: GoogleFonts.inter(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w500,
+                                  color: const Color(0xFF475569),
+                                ),
+                              ),
                             ],
                           ),
                         ),
@@ -411,7 +521,122 @@ class _ApotekDetailObatScreenState extends State<ApotekDetailObatScreen> {
 
                   const SizedBox(height: 22),
 
-                  // ── 4. Section: Rincian Tambah Stok (Screenshot 1) ──
+                  // ── 4. Section: Edit Harga Obat ──
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Edit Harga Obat',
+                          style: GoogleFonts.inter(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w700,
+                            color: const Color(0xFF0F172A),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF0F172A),
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: Text(
+                          'Harga',
+                          style: GoogleFonts.inter(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+
+                  Container(
+                    padding: const EdgeInsets.all(18),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: _border),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.02),
+                          blurRadius: 8,
+                          offset: const Offset(0, 2),
+                        ),
+                      ],
+                    ),
+                    child: Form(
+                      key: _priceFormKey,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          _buildFieldLabel('Harga Beli Satuan'),
+                          const SizedBox(height: 6),
+                          TextFormField(
+                            controller: _buyPriceCtrl,
+                            keyboardType: TextInputType.number,
+                            style: GoogleFonts.inter(fontSize: 14, color: const Color(0xFF0F172A)),
+                            decoration: _buildInputDecoration(hint: 'Rp. 3.500'),
+                            validator: _validatePrice,
+                          ),
+                          const SizedBox(height: 14),
+                          _buildFieldLabel('Harga Jual Satuan'),
+                          const SizedBox(height: 6),
+                          TextFormField(
+                            controller: _sellPriceCtrl,
+                            keyboardType: TextInputType.number,
+                            style: GoogleFonts.inter(fontSize: 14, color: const Color(0xFF0F172A)),
+                            decoration: _buildInputDecoration(hint: 'Rp. 5.000'),
+                            validator: _validatePrice,
+                          ),
+                          const SizedBox(height: 18),
+                          SizedBox(
+                            width: double.infinity,
+                            height: 46,
+                            child: ElevatedButton(
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: _darkGreen,
+                                foregroundColor: Colors.white,
+                                elevation: 0,
+                                padding: const EdgeInsets.symmetric(horizontal: 12),
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                              ),
+                              onPressed: _isSavingPrice || _isSavingStock ? null : _savePriceOnly,
+                              child: _isSavingPrice
+                                  ? const SizedBox(
+                                      width: 20,
+                                      height: 20,
+                                      child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2.2),
+                                    )
+                                  : Row(
+                                      mainAxisAlignment: MainAxisAlignment.center,
+                                      children: [
+                                        const Icon(Icons.edit_outlined, size: 19, color: Colors.white),
+                                        const SizedBox(width: 8),
+                                        Flexible(
+                                          child: Text(
+                                            'Simpan Perubahan Harga',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w700),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+
+                  const SizedBox(height: 22),
+
+                  // ── 5. Section: Rincian Tambah Stok (Screenshot 1) ──
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
@@ -542,33 +767,7 @@ class _ApotekDetailObatScreenState extends State<ApotekDetailObatScreen> {
 
                           const SizedBox(height: 14),
 
-                          // 4. Harga Beli Satuan*
-                          _buildFieldLabel('Harga Beli Satuan'),
-                          const SizedBox(height: 6),
-                          TextFormField(
-                            controller: _buyPriceCtrl,
-                            keyboardType: TextInputType.text,
-                            style: GoogleFonts.inter(fontSize: 14, color: const Color(0xFF0F172A)),
-                            decoration: _buildInputDecoration(hint: 'Rp. 3.500'),
-                            validator: (v) => (v == null || v.isEmpty) ? 'Wajib diisi' : null,
-                          ),
-
-                          const SizedBox(height: 14),
-
-                          // 5. Harga Jual Satuan*
-                          _buildFieldLabel('Harga Jual Satuan'),
-                          const SizedBox(height: 6),
-                          TextFormField(
-                            controller: _sellPriceCtrl,
-                            keyboardType: TextInputType.text,
-                            style: GoogleFonts.inter(fontSize: 14, color: const Color(0xFF0F172A)),
-                            decoration: _buildInputDecoration(hint: 'Rp. 5.000'),
-                            validator: (v) => (v == null || v.isEmpty) ? 'Wajib diisi' : null,
-                          ),
-
-                          const SizedBox(height: 14),
-
-                          // 6. Tanggal Kadaluwarsa Batch Baru*
+                          // 4. Tanggal Kadaluwarsa Batch Baru*
                           _buildFieldLabel('Tanggal Kadaluwarsa Batch Baru'),
                           const SizedBox(height: 6),
                           GestureDetector(
@@ -596,20 +795,31 @@ class _ApotekDetailObatScreenState extends State<ApotekDetailObatScreen> {
                                 backgroundColor: _buttonDarkGreen,
                                 foregroundColor: Colors.white,
                                 elevation: 0,
+                                padding: const EdgeInsets.symmetric(horizontal: 12),
                                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                               ),
-                              onPressed: _saveStockIncrement,
-                              child: Row(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  const Icon(Icons.save_outlined, size: 20, color: Colors.white),
-                                  const SizedBox(width: 8),
-                                  Text(
-                                    'Simpan Tambahan Stok',
-                                    style: GoogleFonts.inter(fontSize: 14.5, fontWeight: FontWeight.w700),
-                                  ),
-                                ],
-                              ),
+                              onPressed: _isSavingPrice || _isSavingStock ? null : _saveStockIncrement,
+                              child: _isSavingStock
+                                  ? const SizedBox(
+                                      width: 22,
+                                      height: 22,
+                                      child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2.2),
+                                    )
+                                  : Row(
+                                      mainAxisAlignment: MainAxisAlignment.center,
+                                      children: [
+                                        const Icon(Icons.save_outlined, size: 20, color: Colors.white),
+                                        const SizedBox(width: 8),
+                                        Flexible(
+                                          child: Text(
+                                            'Simpan Tambahan Stok',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: GoogleFonts.inter(fontSize: 14.5, fontWeight: FontWeight.w700),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
                             ),
                           ),
                         ],
