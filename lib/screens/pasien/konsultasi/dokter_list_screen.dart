@@ -584,30 +584,9 @@ class _DokterListScreenState extends State<DokterListScreen> {
   }
 
   // ───────────────────────────────────────────────────────────────────────────
-  // FILTER CHIPS (Horizontal Scrollable with Dynamic Real Badge)
+  // FILTER CHIPS (Horizontal Scrollable)
   // ───────────────────────────────────────────────────────────────────────────
-  int get _upcomingConsultationsCount {
-    final upcomingRaw = _myConsultations.where((c) {
-      if (!_isPaidConsultation(c)) return false;
-      final status = (c['status'] ?? c['status_konsultasi'] ?? '').toString().toLowerCase();
-      return status != 'selesai' && status != 'dibatalkan' && status != 'cancelled';
-    }).toList();
-
-    final Set<String> seenUpcomingDoctors = {};
-    int count = 0;
-    for (final c in upcomingRaw) {
-      final docKey = _getConsultationDoctorKey(c);
-      if (!seenUpcomingDoctors.contains(docKey)) {
-        seenUpcomingDoctors.add(docKey);
-        count++;
-      }
-    }
-    return count;
-  }
-
   Widget _buildFilterChips() {
-    final upcomingCount = _upcomingConsultationsCount;
-
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
       physics: const BouncingScrollPhysics(),
@@ -615,7 +594,6 @@ class _DokterListScreenState extends State<DokterListScreen> {
       child: Row(
         children: _categories.map((cat) {
           final isSelected = _selectedCategory == cat;
-          final isKonsultasiSaya = cat == 'Konsultasi Saya';
 
           return Padding(
             padding: const EdgeInsets.only(right: 8),
@@ -641,39 +619,13 @@ class _DokterListScreenState extends State<DokterListScreen> {
                         ]
                       : null,
                 ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      cat,
-                      style: GoogleFonts.inter(
-                        fontSize: 13,
-                        fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
-                        color: isSelected ? Colors.white : const Color(0xFF334155),
-                      ),
-                    ),
-                    if (isKonsultasiSaya && upcomingCount > 0) ...[
-                      const SizedBox(width: 6),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 5),
-                        constraints: const BoxConstraints(minWidth: 18, minHeight: 18),
-                        alignment: Alignment.center,
-                        decoration: const BoxDecoration(
-                          color: Color(0xFFDC2626),
-                          borderRadius: BorderRadius.all(Radius.circular(10)),
-                        ),
-                        child: Text(
-                          upcomingCount > 9 ? '9+' : '$upcomingCount',
-                          style: GoogleFonts.inter(
-                            fontSize: 10.5,
-                            fontWeight: FontWeight.w700,
-                            color: Colors.white,
-                            height: 1,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ],
+                child: Text(
+                  cat,
+                  style: GoogleFonts.inter(
+                    fontSize: 13,
+                    fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                    color: isSelected ? Colors.white : const Color(0xFF334155),
+                  ),
                 ),
               ),
             ),
