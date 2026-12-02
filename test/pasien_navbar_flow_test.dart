@@ -65,7 +65,24 @@ void main() {
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
 
-    final mockResult = PragiService().historyNotifier.value.first;
+    final mockResult = PragiScreeningResult(
+      id: 'scr-test-001',
+      date: DateTime(2026, 9, 1),
+      gender: 'Laki-laki',
+      ageRange: '45–49 tahun',
+      heightCm: 168,
+      weightKg: 65,
+      bmi: 23.0,
+      hasHeartDisease: false,
+      diabetesStatus: 'Tidak',
+      hasStroke: false,
+      hasPhysicalActivity: true,
+      hasSmokingHistory: false,
+      hasExcessiveAlcohol: false,
+      hasMobilityDifficulty: false,
+      riskLevel: 'Rendah',
+      riskScore: 'Skor 0',
+    );
 
     await tester.pumpWidget(
       MaterialApp(

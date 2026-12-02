@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:postgres/postgres.dart';
 import '../constants/api_constants.dart';
+import '../models/pragi_model.dart';
 import '../models/user_model.dart';
 import '../utils/time_utils.dart';
 import 'jember_location_service.dart';
@@ -7325,6 +7326,674 @@ class SupabaseAdminService {
       WHERE alamat_pengiriman IS NULL
          OR LOWER(alamat_pengiriman) LIKE '%bandung%'
       ''',
+    );
+  }
+
+  // ===========================================================================
+  // MODUL PASIEN: PRAGI (SKRINING RISIKO CKD & CHATBOT AI) REAL SUPABASE
+  // ===========================================================================
+
+  final Map<String, Set<String>> _tableColumnsCache = {};
+  String? _pragiChatTableCache;
+  bool _pragiChatTableChecked = false;
+
+  Future<Set<String>> _getTableColumns(String tableName) async {
+    final key = tableName.trim().toLowerCase();
+    final cached = _tableColumnsCache[key];
+    if (cached != null) return cached;
+
+    final res = await _exec(
+      '''
+      SELECT column_name
+      FROM information_schema.columns
+      WHERE table_schema = 'public' AND LOWER(table_name) = @tname
+      ORDER BY ordinal_position
+      ''',
+      parameters: {'tname': key},
+    );
+    final cols = res
+        .map((r) => (r.toColumnMap()['column_name'] ?? '').toString().trim().toLowerCase())
+        .where((c) => c.isNotEmpty)
+        .toSet();
+    _tableColumnsCache[key] = cols;
+    return cols;
+  }
+
+  Future<String?> _resolvePragiChatTable() async {
+    if (_pragiChatTableChecked) return _pragiChatTableCache;
+    _pragiChatTableChecked = true;
+    try {
+      final res = await _exec(
+        '''
+        SELECT table_name
+        FROM information_schema.tables
+        WHERE table_schema = 'public'
+          AND table_type = 'BASE TABLE'
+          AND table_name LIKE 'pragi_c%'
+        ORDER BY table_name ASC
+        LIMIT 1
+        ''',
+      );
+      if (res.isNotEmpty) {
+        final name = res.first.toColumnMap()['table_name']?.toString().trim();
+        if (name != null && name.isNotEmpty && RegExp(r'^[a-zA-Z0-9_]+$').hasMatch(name)) {
+          _pragiChatTableCache = name;
+        }
+      }
+    } catch (_) {}
+    return _pragiChatTableCache;
+  }
+
+  static String? _firstMatchingColumn(Set<String> cols, List<String> candidates) {
+    for (final c in candidates) {
+      if (cols.contains(c.toLowerCase())) return c.toLowerCase();
+    }
+    return null;
+  }
+
+  static bool _parsePragiBoolValue(dynamic raw) {
+    if (raw == null) return false;
+    if (raw is bool) return raw;
+    if (raw is num) return raw != 0;
+    final s = raw.toString().trim().toLowerCase();
+    return s == 'ya' || s == 'yes' || s == 'true' || s == '1';
+  }
+
+  static String _formatJawabanForDetail(String kodeField, dynamic rawValue) {
+    if (rawValue == null) return '';
+    if (rawValue is bool) return rawValue ? 'Ya' : 'Tidak';
+    final s = rawValue.toString().trim();
+    final lower = s.toLowerCase();
+
+    // Pertanyaan binary Yes/No disimpan konsisten sebagai Ya / Tidak (sesuai data Supabase)
+    const binaryFields = {
+      'HeartDisease',
+      'Smoking',
+      'AlcoholDrinking',
+      'Stroke',
+      'DiffWalking',
+      'PhysicalActivity',
+      'Asthma',
+    };
+    if (binaryFields.contains(kodeField)) {
+      if (lower == 'yes' || lower == 'ya' || lower == 'true' || lower == '1') {
+        return 'Ya';
+      }
+      if (lower == 'no' || lower == 'tidak' || lower == 'false' || lower == '0') {
+        return 'Tidak';
+      }
+    }
+    return s;
+  }
+
+  /// Mengambil daftar pertanyaan PRAGI aktif dari tabel `public.pragi_pertanyaan`
+  /// dan melengkapi metadata input (`tipe_input`, `opsi_jawaban`, `satuan`, `min`, `max`)
+  Future<List<PragiPertanyaan>> fetchPragiQuestions() async {
+    final res = await _exec(
+      '''
+      SELECT *
+      FROM pragi_pertanyaan
+      WHERE COALESCE(is_active, true) = true
+      ORDER BY urutan ASC, created_at ASC
+      ''',
+    );
+    if (res.isEmpty) return [];
+
+    final defaultsByKode = <String, PragiPertanyaan>{
+      for (final d in PragiPertanyaan.default16Pertanyaan) d.kodeField.toLowerCase(): d,
+    };
+
+    final List<PragiPertanyaan> questions = [];
+    for (int i = 0; i < res.length; i++) {
+      final row = _normalizeMap(res[i].toColumnMap());
+      final kodeField = (row['kode_field'] ?? row['kode'] ?? '').toString().trim();
+      final def = defaultsByKode[kodeField.toLowerCase()];
+
+      List<PragiPertanyaanOption> opsi = [];
+      final rawOpsi = row['opsi_jawaban'] ?? row['opsi'];
+      if (rawOpsi is List) {
+        opsi = rawOpsi
+            .map((e) => e is Map
+                ? PragiPertanyaanOption.fromJson(Map<String, dynamic>.from(e))
+                : PragiPertanyaanOption(label: e.toString(), nilai: e.toString()))
+            .toList();
+      } else if (rawOpsi is String && rawOpsi.trim().startsWith('[')) {
+        try {
+          final decoded = jsonDecode(rawOpsi);
+          if (decoded is List) {
+            opsi = decoded
+                .map((e) => e is Map
+                    ? PragiPertanyaanOption.fromJson(Map<String, dynamic>.from(e))
+                    : PragiPertanyaanOption(label: e.toString(), nilai: e.toString()))
+                .toList();
+          }
+        } catch (_) {}
+      }
+      if (opsi.isEmpty && def != null) {
+        opsi = def.opsiJawaban;
+      }
+
+      questions.add(
+        PragiPertanyaan(
+          id: int.tryParse(row['urutan']?.toString() ?? '') ?? (def?.id ?? (i + 1)),
+          kodeField: kodeField.isNotEmpty ? kodeField : (def?.kodeField ?? 'Q${i + 1}'),
+          pertanyaan: (row['pertanyaan']?.toString().trim().isNotEmpty == true)
+              ? row['pertanyaan'].toString().trim()
+              : (def?.pertanyaan ?? ''),
+          tipeInput: (row['tipe_input']?.toString().trim().isNotEmpty == true)
+              ? row['tipe_input'].toString().trim()
+              : (def?.tipeInput ?? 'binary'),
+          satuan: row['satuan']?.toString() ?? def?.satuan,
+          min: row['min'] != null ? num.tryParse(row['min'].toString()) : def?.min,
+          max: row['max'] != null ? num.tryParse(row['max'].toString()) : def?.max,
+          opsiJawaban: opsi,
+        ),
+      );
+    }
+
+    return questions;
+  }
+
+  /// Menyimpan hasil skrining ke `public.pragi_skrining` (jika belum tersimpan oleh API)
+  /// DAN memastikan seluruh 16 jawaban tersimpan ke `public.pragi_jawaban_detail`.
+  /// Mengembalikan UUID `id_skrining` yang tersimpan di Supabase.
+  Future<String?> savePragiSkriningAndDetails({
+    String? existingIdPragi,
+    String? pasienId,
+    required Map<String, dynamic> jawaban,
+    required int totalSkor,
+    required String kategoriRisiko,
+    required String rekomendasi,
+    String? hasilPrediksi,
+    double? probabilitas,
+    double? confidencePercent,
+    String? sumberPrediksi,
+  }) async {
+    final resolvedPasienId = await resolveCurrentPasienId(overridePasienId: pasienId);
+    if (resolvedPasienId == null || resolvedPasienId.isEmpty) return existingIdPragi;
+
+    final skriningCols = await _getTableColumns('pragi_skrining');
+    final detailCols = await _getTableColumns('pragi_jawaban_detail');
+
+    // 1. Cek apakah `existingIdPragi` sudah ada di tabel `pragi_skrining`
+    String? skriningId;
+    final candidateId = existingIdPragi?.trim() ?? '';
+    final isTempId = candidateId.isEmpty ||
+        candidateId.toLowerCase().startsWith('pragi-');
+
+    if (!isTempId) {
+      final exists = await _exec(
+        'SELECT TRIM(id) AS id FROM pragi_skrining WHERE TRIM(id) = @id LIMIT 1',
+        parameters: {'id': candidateId},
+      );
+      if (exists.isNotEmpty) {
+        skriningId = exists.first.toColumnMap()['id']?.toString().trim();
+      }
+    }
+
+    // 2. Jika belum ada di `pragi_skrining`, INSERT baris baru ke `pragi_skrining`
+    if (skriningId == null || skriningId.isEmpty) {
+      final uuidRes = await _exec('SELECT gen_random_uuid()::text AS id');
+      skriningId = uuidRes.first.toColumnMap()['id'].toString().trim();
+
+      final cleanKat = kategoriRisiko.trim().toLowerCase();
+      final Map<String, dynamic> params = {
+        'id': skriningId,
+        'id_pasien': resolvedPasienId,
+        'total_skor': totalSkor,
+        'kategori_risiko': cleanKat,
+        'rekomendasi': rekomendasi,
+      };
+      final List<String> colNames = ['id', 'id_pasien', 'total_skor', 'kategori_risiko', 'rekomendasi'];
+      final List<String> colValues = ['@id', '@id_pasien', '@total_skor', '@kategori_risiko', '@rekomendasi'];
+
+      void addIfColumnExists(String col, String paramName, dynamic value) {
+        if (skriningCols.contains(col) && value != null) {
+          colNames.add(col);
+          colValues.add('@$paramName');
+          params[paramName] = value;
+        }
+      }
+
+      addIfColumnExists('hasil_prediksi', 'hasil_prediksi', hasilPrediksi);
+      addIfColumnExists('probabilitas', 'probabilitas', probabilitas);
+      addIfColumnExists('confidence_percent', 'confidence_percent', confidencePercent);
+      addIfColumnExists('sumber_prediksi', 'sumber_prediksi', sumberPrediksi);
+
+      if (skriningCols.contains('tanggal_skrining')) {
+        colNames.add('tanggal_skrining');
+        colValues.add('NOW()');
+      }
+      if (skriningCols.contains('created_at')) {
+        colNames.add('created_at');
+        colValues.add('NOW()');
+      }
+      if (skriningCols.contains('updated_at')) {
+        colNames.add('updated_at');
+        colValues.add('NOW()');
+      }
+
+      await _exec(
+        'INSERT INTO pragi_skrining (${colNames.join(', ')}) VALUES (${colValues.join(', ')})',
+        parameters: params,
+      );
+    }
+
+    // 3. Cek apakah `pragi_jawaban_detail` sudah terisi untuk `id_skrining` ini
+    if (detailCols.isNotEmpty) {
+      final existingDetailCount = await _exec(
+        'SELECT COUNT(*)::int AS cnt FROM pragi_jawaban_detail WHERE TRIM(id_skrining) = @sid',
+        parameters: {'sid': skriningId},
+      );
+      final count = int.tryParse(
+            existingDetailCount.first.toColumnMap()['cnt']?.toString() ?? '0',
+          ) ??
+          0;
+
+      if (count == 0) {
+        // Ambil mapping `kode_field` -> `id` dari `public.pragi_pertanyaan`
+        final qRows = await _exec(
+          '''
+          SELECT TRIM(id) AS id, TRIM(kode_field) AS kode_field
+          FROM pragi_pertanyaan
+          WHERE kode_field IS NOT NULL
+          ORDER BY urutan ASC
+          ''',
+        );
+        final Map<String, String> kodeToPertanyaanId = {};
+        final Map<String, String> kodeToExactField = {};
+        for (final r in qRows) {
+          final m = r.toColumnMap();
+          final qid = m['id']?.toString().trim() ?? '';
+          final kf = m['kode_field']?.toString().trim() ?? '';
+          if (qid.isNotEmpty && kf.isNotEmpty) {
+            kodeToPertanyaanId[kf.toLowerCase()] = qid;
+            kodeToExactField[kf.toLowerCase()] = kf;
+          }
+        }
+
+        for (final entry in jawaban.entries) {
+          final lowerKey = entry.key.trim().toLowerCase();
+          final qid = kodeToPertanyaanId[lowerKey];
+          if (qid == null || qid.isEmpty) continue;
+
+          final exactField = kodeToExactField[lowerKey] ?? entry.key;
+          final formattedAnswer = _formatJawabanForDetail(exactField, entry.value);
+
+          final detUuidRes = await _exec('SELECT gen_random_uuid()::text AS id');
+          final detId = detUuidRes.first.toColumnMap()['id'].toString().trim();
+
+          final detCols = <String>['id', 'id_skrining', 'id_pertanyaan', 'jawaban'];
+          final detVals = <String>['@id', '@id_skrining', '@id_pertanyaan', '@jawaban'];
+          if (detailCols.contains('created_at')) {
+            detCols.add('created_at');
+            detVals.add('NOW()');
+          }
+          if (detailCols.contains('updated_at')) {
+            detCols.add('updated_at');
+            detVals.add('NOW()');
+          }
+
+          await _exec(
+            'INSERT INTO pragi_jawaban_detail (${detCols.join(', ')}) VALUES (${detVals.join(', ')})',
+            parameters: {
+              'id': detId,
+              'id_skrining': skriningId,
+              'id_pertanyaan': qid,
+              'jawaban': formattedAnswer,
+            },
+          );
+        }
+      }
+    }
+
+    return skriningId;
+  }
+
+  Map<String, dynamic> _mapPragiHistoryRow(
+    Map<String, dynamic> skriningRow,
+    Map<String, String> answersByKode,
+  ) {
+    final bmiVal = double.tryParse(answersByKode['bmi'] ?? '') ?? 23.0;
+    final physDays = int.tryParse(answersByKode['physicalhealth'] ?? '') ?? 0;
+    final mentDays = int.tryParse(answersByKode['mentalhealth'] ?? '') ?? 0;
+    final sleepH = int.tryParse(answersByKode['sleeptime'] ?? '') ?? 7;
+
+    final rawSex = (answersByKode['sex'] ?? 'Male').trim();
+    final genderLabel = rawSex.toLowerCase().contains('female') ||
+            rawSex.toLowerCase().contains('perempuan')
+        ? 'Perempuan'
+        : 'Laki-laki';
+
+    return {
+      'id': skriningRow['id']?.toString().trim() ?? '',
+      'id_pasien': skriningRow['id_pasien']?.toString().trim(),
+      'total_skor': skriningRow['total_skor'] ?? 0,
+      'kategori_risiko': skriningRow['kategori_risiko']?.toString() ?? 'rendah',
+      'rekomendasi': skriningRow['rekomendasi']?.toString(),
+      'rekomendasi_dokter': skriningRow['rekomendasi']?.toString(),
+      'probabilitas': skriningRow['probabilitas'],
+      'confidence_percent': skriningRow['confidence_percent'],
+      'hasil_prediksi': skriningRow['hasil_prediksi'],
+      'sumber_prediksi': skriningRow['sumber_prediksi'],
+      'tanggal': skriningRow['tanggal_skrining'] ?? skriningRow['created_at'],
+      'created_at': skriningRow['created_at'] ?? skriningRow['tanggal_skrining'],
+      'gender': genderLabel,
+      'age_range': answersByKode['agecategory'] ?? '45–49 tahun',
+      'bmi': bmiVal,
+      'race': answersByKode['race'] ?? 'Asian',
+      'general_health': answersByKode['genhealth'] ?? 'Good',
+      'physical_health_days': physDays,
+      'mental_health_days': mentDays,
+      'sleep_hours': sleepH,
+      'has_heart_disease': _parsePragiBoolValue(answersByKode['heartdisease']),
+      'diabetes_status': answersByKode['diabetic'] ?? 'Tidak',
+      'has_stroke': _parsePragiBoolValue(answersByKode['stroke']),
+      'has_asthma': _parsePragiBoolValue(answersByKode['asthma']),
+      'has_physical_activity': _parsePragiBoolValue(answersByKode['physicalactivity']),
+      'has_smoking_history': _parsePragiBoolValue(answersByKode['smoking']),
+      'has_excessive_alcohol': _parsePragiBoolValue(answersByKode['alcoholdrinking']),
+      'has_mobility_difficulty': _parsePragiBoolValue(answersByKode['diffwalking']),
+      'jawaban_detail': answersByKode,
+    };
+  }
+
+  /// Mengambil riwayat skrining PRAGI real pasien dari `pragi_skrining` + `pragi_jawaban_detail`
+  Future<List<Map<String, dynamic>>> fetchPragiHistoryForPasien({String? pasienId}) async {
+    final resolvedPasienId = await resolveCurrentPasienId(overridePasienId: pasienId);
+    if (resolvedPasienId == null || resolvedPasienId.isEmpty) return [];
+
+    final skriningCols = await _getTableColumns('pragi_skrining');
+    final orderCol = skriningCols.contains('tanggal_skrining')
+        ? 'COALESCE(tanggal_skrining, created_at) DESC'
+        : 'created_at DESC';
+
+    final rows = await _exec(
+      '''
+      SELECT *
+      FROM pragi_skrining
+      WHERE TRIM(id_pasien) = @pid
+      ORDER BY $orderCol
+      LIMIT 30
+      ''',
+      parameters: {'pid': resolvedPasienId},
+    );
+    if (rows.isEmpty) return [];
+
+    final normalizedRows = rows.map((r) => _normalizeMap(r.toColumnMap())).toList();
+    final ids = normalizedRows
+        .map((r) => (r['id'] ?? '').toString().trim())
+        .where((id) => id.isNotEmpty)
+        .toList();
+
+    final Map<String, Map<String, String>> detailsMap = {};
+    if (ids.isNotEmpty) {
+      try {
+        final detailRows = await _exec(
+          '''
+          SELECT TRIM(d.id_skrining) AS id_skrining,
+                 LOWER(TRIM(p.kode_field)) AS kode_field,
+                 d.jawaban
+          FROM pragi_jawaban_detail d
+          JOIN pragi_pertanyaan p ON TRIM(p.id) = TRIM(d.id_pertanyaan)
+          WHERE TRIM(d.id_skrining) = ANY(@ids)
+          ''',
+          parameters: {'ids': ids},
+        );
+        for (final dr in detailRows) {
+          final dm = dr.toColumnMap();
+          final sid = (dm['id_skrining'] ?? '').toString().trim();
+          final kf = (dm['kode_field'] ?? '').toString().trim().toLowerCase();
+          final jwb = (dm['jawaban'] ?? '').toString().trim();
+          if (sid.isNotEmpty && kf.isNotEmpty) {
+            detailsMap.putIfAbsent(sid, () => {})[kf] = jwb;
+          }
+        }
+      } catch (e) {
+        debugPrint('⚠️ fetchPragiHistoryForPasien detail join notice: $e');
+      }
+    }
+
+    return normalizedRows.map((row) {
+      final sid = (row['id'] ?? '').toString().trim();
+      return _mapPragiHistoryRow(row, detailsMap[sid] ?? const {});
+    }).toList();
+  }
+
+  /// Mengambil detail satu skrining PRAGI berdasarkan ID dari `pragi_skrining` + `pragi_jawaban_detail`
+  Future<Map<String, dynamic>?> fetchPragiDetailById(String id) async {
+    final cleanId = id.trim();
+    if (cleanId.isEmpty) return null;
+
+    final rows = await _exec(
+      'SELECT * FROM pragi_skrining WHERE TRIM(id) = @id LIMIT 1',
+      parameters: {'id': cleanId},
+    );
+    if (rows.isEmpty) return null;
+
+    final row = _normalizeMap(rows.first.toColumnMap());
+    final Map<String, String> answersByKode = {};
+    try {
+      final detailRows = await _exec(
+        '''
+        SELECT LOWER(TRIM(p.kode_field)) AS kode_field, d.jawaban
+        FROM pragi_jawaban_detail d
+        JOIN pragi_pertanyaan p ON TRIM(p.id) = TRIM(d.id_pertanyaan)
+        WHERE TRIM(d.id_skrining) = @id
+        ''',
+        parameters: {'id': cleanId},
+      );
+      for (final dr in detailRows) {
+        final dm = dr.toColumnMap();
+        final kf = (dm['kode_field'] ?? '').toString().trim().toLowerCase();
+        final jwb = (dm['jawaban'] ?? '').toString().trim();
+        if (kf.isNotEmpty) answersByKode[kf] = jwb;
+      }
+    } catch (_) {}
+
+    return _mapPragiHistoryRow(row, answersByKode);
+  }
+
+  /// Mengambil riwayat chat PRAGI real dari tabel `pragi_c*` di Supabase (jika tersedia)
+  Future<List<Map<String, dynamic>>> fetchPragiChatHistory({String? pasienId}) async {
+    final table = await _resolvePragiChatTable();
+    if (table == null) return [];
+
+    final resolvedPasienId = await resolveCurrentPasienId(overridePasienId: pasienId);
+    if (resolvedPasienId == null || resolvedPasienId.isEmpty) return [];
+
+    final cols = await _getTableColumns(table);
+    final pidCol = _firstMatchingColumn(cols, ['id_pasien', 'pasien_id', 'id_user', 'user_id']);
+    if (pidCol == null) return [];
+
+    final orderCol = cols.contains('created_at') ? 'created_at ASC' : 'id ASC';
+    final res = await _exec(
+      'SELECT * FROM $table WHERE TRIM($pidCol) = @pid ORDER BY $orderCol LIMIT 100',
+      parameters: {'pid': resolvedPasienId},
+    );
+    if (res.isEmpty) return [];
+
+    final msgCol = _firstMatchingColumn(cols, ['pesan', 'message', 'pertanyaan', 'isi_pesan', 'content', 'text']);
+    final replyCol = _firstMatchingColumn(cols, ['balasan', 'reply', 'jawaban', 'respon', 'response']);
+    final roleCol = _firstMatchingColumn(cols, ['role', 'sender', 'pengirim', 'tipe']);
+    final saranCol = _firstMatchingColumn(cols, ['saran_tindakan', 'saran', 'rekomendasi']);
+
+    final List<Map<String, dynamic>> messages = [];
+    for (final r in res) {
+      final m = _normalizeMap(r.toColumnMap());
+      final createdAt = m['created_at']?.toString();
+      final saran = saranCol != null ? m[saranCol]?.toString() : null;
+
+      if (msgCol != null && replyCol != null) {
+        final qText = m[msgCol]?.toString() ?? '';
+        final aText = m[replyCol]?.toString() ?? '';
+        if (qText.isNotEmpty) {
+          messages.add({
+            'role': 'user',
+            'sender': 'user',
+            'pesan': qText,
+            'created_at': createdAt,
+          });
+        }
+        if (aText.isNotEmpty) {
+          messages.add({
+            'role': 'assistant',
+            'sender': 'pragi',
+            'pesan': aText,
+            'saran_tindakan': saran,
+            'created_at': createdAt,
+          });
+        }
+      } else if (msgCol != null) {
+        final sender = roleCol != null
+            ? (m[roleCol]?.toString().toLowerCase() ?? 'user')
+            : (m['is_user'] == true ? 'user' : 'assistant');
+        messages.add({
+          'role': sender,
+          'sender': sender,
+          'pesan': m[msgCol]?.toString() ?? '',
+          'saran_tindakan': saran,
+          'created_at': createdAt,
+        });
+      }
+    }
+    return messages;
+  }
+
+  /// Menyimpan pasangan pesan user & balasan AI ke tabel `pragi_c*` di Supabase
+  Future<void> savePragiChatExchange({
+    String? pasienId,
+    required String userMessage,
+    required String aiReply,
+    String? saranTindakan,
+  }) async {
+    final table = await _resolvePragiChatTable();
+    if (table == null) return;
+
+    final resolvedPasienId = await resolveCurrentPasienId(overridePasienId: pasienId);
+    if (resolvedPasienId == null || resolvedPasienId.isEmpty) return;
+
+    final cols = await _getTableColumns(table);
+    final pidCol = _firstMatchingColumn(cols, ['id_pasien', 'pasien_id', 'id_user', 'user_id']);
+    final msgCol = _firstMatchingColumn(cols, ['pesan', 'message', 'pertanyaan', 'isi_pesan', 'content', 'text']);
+    if (pidCol == null || msgCol == null) return;
+
+    final replyCol = _firstMatchingColumn(cols, ['balasan', 'reply', 'jawaban', 'respon', 'response']);
+    final roleCol = _firstMatchingColumn(cols, ['role', 'sender', 'pengirim', 'tipe']);
+    final saranCol = _firstMatchingColumn(cols, ['saran_tindakan', 'saran', 'rekomendasi']);
+
+    // Hindari duplikasi jika REST API baru saja menyimpan pesan yang sama dalam 10 detik terakhir
+    if (cols.contains('created_at')) {
+      final dupCheck = await _exec(
+        '''
+        SELECT 1 FROM $table
+        WHERE TRIM($pidCol) = @pid
+          AND $msgCol = @msg
+          AND created_at >= NOW() - INTERVAL '15 seconds'
+        LIMIT 1
+        ''',
+        parameters: {'pid': resolvedPasienId, 'msg': userMessage},
+      );
+      if (dupCheck.isNotEmpty) return;
+    }
+
+    Future<void> insertSingleRow({
+      required String text,
+      String? roleVal,
+      bool? isUserVal,
+      String? replyVal,
+      String? saranVal,
+    }) async {
+      final uuidRes = await _exec('SELECT gen_random_uuid()::text AS id');
+      final rowId = uuidRes.first.toColumnMap()['id'].toString().trim();
+
+      final colNames = <String>[];
+      final colVals = <String>[];
+      final params = <String, dynamic>{};
+
+      if (cols.contains('id')) {
+        colNames.add('id');
+        colVals.add('@id');
+        params['id'] = rowId;
+      }
+      colNames.add(pidCol);
+      colVals.add('@pid');
+      params['pid'] = resolvedPasienId;
+
+      colNames.add(msgCol);
+      colVals.add('@msg');
+      params['msg'] = text;
+
+      if (replyCol != null && replyVal != null) {
+        colNames.add(replyCol);
+        colVals.add('@reply');
+        params['reply'] = replyVal;
+      }
+      if (roleCol != null && roleVal != null) {
+        colNames.add(roleCol);
+        colVals.add('@role');
+        params['role'] = roleVal;
+      }
+      if (cols.contains('is_user') && isUserVal != null) {
+        colNames.add('is_user');
+        colVals.add('@isUser');
+        params['isUser'] = isUserVal;
+      }
+      if (saranCol != null && saranVal != null && saranVal.isNotEmpty) {
+        colNames.add(saranCol);
+        colVals.add('@saran');
+        params['saran'] = saranVal;
+      }
+      if (cols.contains('created_at')) {
+        colNames.add('created_at');
+        colVals.add('NOW()');
+      }
+      if (cols.contains('updated_at')) {
+        colNames.add('updated_at');
+        colVals.add('NOW()');
+      }
+
+      await _exec(
+        'INSERT INTO $table (${colNames.join(', ')}) VALUES (${colVals.join(', ')})',
+        parameters: params,
+      );
+    }
+
+    if (replyCol != null) {
+      await insertSingleRow(
+        text: userMessage,
+        replyVal: aiReply,
+        saranVal: saranTindakan,
+      );
+    } else {
+      await insertSingleRow(
+        text: userMessage,
+        roleVal: 'user',
+        isUserVal: true,
+      );
+      await insertSingleRow(
+        text: aiReply,
+        roleVal: 'assistant',
+        isUserVal: false,
+        saranVal: saranTindakan,
+      );
+    }
+  }
+
+  /// Menghapus riwayat chat PRAGI pasien dari tabel `pragi_c*` di Supabase
+  Future<void> deletePragiChatHistory({String? pasienId}) async {
+    final table = await _resolvePragiChatTable();
+    if (table == null) return;
+    final resolvedPasienId = await resolveCurrentPasienId(overridePasienId: pasienId);
+    if (resolvedPasienId == null || resolvedPasienId.isEmpty) return;
+
+    final cols = await _getTableColumns(table);
+    final pidCol = _firstMatchingColumn(cols, ['id_pasien', 'pasien_id', 'id_user', 'user_id']);
+    if (pidCol == null) return;
+
+    await _exec(
+      'DELETE FROM $table WHERE TRIM($pidCol) = @pid',
+      parameters: {'pid': resolvedPasienId},
     );
   }
 }

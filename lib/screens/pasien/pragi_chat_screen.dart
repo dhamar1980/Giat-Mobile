@@ -1,6 +1,9 @@
+import 'dart:async';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../../services/pasien_api_service.dart';
+import '../../services/supabase_admin_service.dart';
 import '../../utils/time_utils.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -132,6 +135,15 @@ class _PragiChatScreenState extends State<PragiChatScreen> {
 
       if (aiReply.isEmpty) {
         aiReply = _generatePragiResponse(userText);
+        if (!Platform.environment.containsKey('FLUTTER_TEST')) {
+          unawaited(
+            SupabaseAdminService.instance.savePragiChatExchange(
+              userMessage: userText,
+              aiReply: aiReply,
+              saranTindakan: saranTindakan,
+            ).catchError((_) {}),
+          );
+        }
       }
 
       if (!mounted) return;

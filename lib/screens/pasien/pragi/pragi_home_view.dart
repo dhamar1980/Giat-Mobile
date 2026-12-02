@@ -34,7 +34,7 @@ class _PragiHomeViewState extends State<PragiHomeView> {
   Future<void> _fetchHistory() async {
     try {
       final res = await PasienApiService().getPragiHistory();
-      if (res.success && res.data != null && res.data!.isNotEmpty) {
+      if (res.success && res.data != null) {
         final List<PragiScreeningResult> items = [];
         for (var d in res.data!) {
           if (d is Map) {
@@ -65,10 +65,14 @@ class _PragiHomeViewState extends State<PragiHomeView> {
               riskLevel: d['kategori_risiko']?.toString() ?? d['risk_level']?.toString() ?? 'Rendah',
               riskScore: d['total_skor'] != null ? 'Skor ${d['total_skor']}' : (d['risk_score']?.toString() ?? 'Risiko Rendah'),
               rekomendasiDokter: d['rekomendasi_dokter']?.toString() ?? d['rekomendasi']?.toString(),
+              hasilPrediksi: d['hasil_prediksi']?.toString(),
+              probabilitas: double.tryParse(d['probabilitas']?.toString() ?? ''),
+              confidencePercent: double.tryParse(d['confidence_percent']?.toString() ?? ''),
+              sumberPrediksi: d['sumber_prediksi']?.toString(),
             ));
           }
         }
-        if (items.isNotEmpty && mounted) {
+        if (mounted) {
           PragiService().historyNotifier.value = items;
         }
       }
