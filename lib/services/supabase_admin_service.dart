@@ -7334,6 +7334,7 @@ class SupabaseAdminService {
   // ===========================================================================
 
   final Map<String, Set<String>> _tableColumnsCache = {};
+  final Map<String, Map<String, String>> _tableColumnTypesCache = {};
   String? _pragiChatTableCache;
   bool _pragiChatTableChecked = false;
 
@@ -7344,19 +7345,37 @@ class SupabaseAdminService {
 
     final res = await _exec(
       '''
-      SELECT column_name
+      SELECT column_name, data_type
       FROM information_schema.columns
       WHERE table_schema = 'public' AND LOWER(table_name) = @tname
       ORDER BY ordinal_position
       ''',
       parameters: {'tname': key},
     );
-    final cols = res
-        .map((r) => (r.toColumnMap()['column_name'] ?? '').toString().trim().toLowerCase())
-        .where((c) => c.isNotEmpty)
-        .toSet();
+    final cols = <String>{};
+    final types = <String, String>{};
+    for (final r in res) {
+      final m = r.toColumnMap();
+      final c = (m['column_name'] ?? '').toString().trim().toLowerCase();
+      final dt = (m['data_type'] ?? '').toString().trim().toLowerCase();
+      if (c.isNotEmpty) {
+        cols.add(c);
+        types[c] = dt;
+      }
+    }
     _tableColumnsCache[key] = cols;
+    _tableColumnTypesCache[key] = types;
     return cols;
+  }
+
+  String _nowExprForColumn(String tableName, String columnName) {
+    final key = tableName.trim().toLowerCase();
+    final col = columnName.trim().toLowerCase();
+    final dt = _tableColumnTypesCache[key]?[col] ?? '';
+    if (dt.contains('with time zone')) {
+      return 'NOW()';
+    }
+    return "(NOW() AT TIME ZONE 'Asia/Jakarta')";
   }
 
   Future<String?> _resolvePragiChatTable() async {
@@ -7562,15 +7581,15 @@ class SupabaseAdminService {
 
       if (skriningCols.contains('tanggal_skrining')) {
         colNames.add('tanggal_skrining');
-        colValues.add('NOW()');
+        colValues.add(_nowExprForColumn('pragi_skrining', 'tanggal_skrining'));
       }
       if (skriningCols.contains('created_at')) {
         colNames.add('created_at');
-        colValues.add('NOW()');
+        colValues.add(_nowExprForColumn('pragi_skrining', 'created_at'));
       }
       if (skriningCols.contains('updated_at')) {
         colNames.add('updated_at');
-        colValues.add('NOW()');
+        colValues.add(_nowExprForColumn('pragi_skrining', 'updated_at'));
       }
 
       await _exec(
@@ -7627,11 +7646,11 @@ class SupabaseAdminService {
           final detVals = <String>['@id', '@id_skrining', '@id_pertanyaan', '@jawaban'];
           if (detailCols.contains('created_at')) {
             detCols.add('created_at');
-            detVals.add('NOW()');
+            detVals.add(_nowExprForColumn('pragi_jawaban_detail', 'created_at'));
           }
           if (detailCols.contains('updated_at')) {
             detCols.add('updated_at');
-            detVals.add('NOW()');
+            detVals.add(_nowExprForColumn('pragi_jawaban_detail', 'updated_at'));
           }
 
           await _exec(
@@ -7946,11 +7965,11 @@ class SupabaseAdminService {
       }
       if (cols.contains('created_at')) {
         colNames.add('created_at');
-        colVals.add('NOW()');
+        colVals.add(_nowExprForColumn(table, 'created_at'));
       }
       if (cols.contains('updated_at')) {
         colNames.add('updated_at');
-        colVals.add('NOW()');
+        colVals.add(_nowExprForColumn(table, 'updated_at'));
       }
 
       await _exec(
